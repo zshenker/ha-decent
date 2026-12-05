@@ -187,6 +187,12 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
         value_fn=lambda c: c.brew_count,
     ),
     DecentSensorEntityDescription(
+        key="recent_brews",
+        translation_key="recent_brews",
+        value_fn=lambda c: len(c.recent_brews) if c.recent_brews else None,
+        attr_fn=lambda c: {"shots": c.recent_brews},
+    ),
+    DecentSensorEntityDescription(
         key="steaming_count",
         translation_key="steaming_count",
         state_class=SensorStateClass.TOTAL_INCREASING,
@@ -387,6 +393,8 @@ class DecentSensor(DecentEntity, SensorEntity):
     """A DE1 sensor."""
 
     entity_description: DecentSensorEntityDescription
+    # The recent brews list changes rarely but is large; keep it out of history.
+    _unrecorded_attributes = frozenset({"shots"})
 
     def __init__(
         self,

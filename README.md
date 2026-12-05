@@ -47,6 +47,7 @@ These DE1 app extensions are optional:
 | **Shot pressure**, **flow**, **weight**, **time**, **basket temperature** | Live, only while a shot is pulling. |
 | **Last shot** (time), **profile**, **weight**, **dose**, **ratio**, **duration**, **peak pressure**, **enjoyment** | From the newest shot file. TDS and extraction yield are available but disabled by default. |
 | **Last shot on Visualizer** | A short ID for the shot's Visualizer.coffee page, once it's been uploaded and found. The full link is in its **Link** attribute. |
+| **Recent brews** | The last 20 brews. Its `shots` attribute lists each one's time, profile, beverage type, dose, weight, ratio, duration, enjoyment and Visualizer link. The list isn't saved in Home Assistant's history. |
 | **Shot** event | `shot_completed` when a new shot is saved, and `visualizer_linked` when its Visualizer link is found. The shot's numbers are in the event's attributes. |
 | **Refresh profiles** button | Re-reads every profile's title from the tablet. |
 | Bean roaster, bean, roast level, roast date | From DYE. Disabled by default. |
@@ -64,6 +65,24 @@ Cleaning and calibration runs are saved as shots too. The event's `beverage_type
 | `decent_de1.get_shot` | Returns one shot's summary and, optionally, its full data with pressure, flow, weight and temperature curves. |
 | `decent_de1.plan_next_shot` | Copies a past shot's beans, grinder and dose into the next shot. Needs DYE. |
 | `decent_de1.set_brew_count` | Sets the **Brews** total as of a shot (default: the newest). Newer shots are counted on top. |
+
+### Example: a table of recent brews
+
+A Markdown card can show the Recent brews list with clickable Visualizer links:
+
+```yaml
+type: markdown
+content: >-
+  | When | Profile | Out | Ratio | |
+
+  |:--|:--|--:|--:|:--|
+
+  {%- for s in state_attr('sensor.decent_de1_recent_brews', 'shots') or [] %}
+
+  | {{ as_timestamp(s.time) | timestamp_custom('%a %-d %b %-I:%M %p') }} | {{ s.profile }} | {{ s.drink_weight | round(1) if s.drink_weight is not none }} g | {{ '1:%.1f' % s.ratio if s.ratio else '' }} | {{ '[Visualizer](' ~ s.visualizer_url ~ ')' if s.visualizer_url }} |
+
+  {%- endfor %}
+```
 
 ### Example: wake the machine on weekday mornings
 

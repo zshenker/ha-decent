@@ -96,3 +96,35 @@ async def test_set_brew_count(
     tablet.shots["20261205T080500"] = _shot("espresso", "Default")
     await _shot_check(hass, freezer)
     assert hass.states.get(BREWS).state == "1702"
+
+
+async def test_recent_brews(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    tablet: FakeTablet,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The list fills from the tablet, then gains new brews but not cleaning runs."""
+    await hass.async_block_till_done(wait_background_tasks=True)
+    state = hass.states.get("sensor.decent_de1_recent_brews")
+    assert state.state == "1"
+    (row,) = state.attributes["shots"]
+    assert row["shot_id"] == "20261204T232927"
+    assert row["profile"] == "Filter3"
+    assert row["visualizer_url"] is None
+
+    tablet.shots["20261205T070000"] = _shot("cleaning", "Cleaning/Forward Flush x5")
+    tablet.shots["20261205T070200"] = _shot("espresso", "Default")
+    await _shot_check(hass, freezer)
+    shots = hass.states.get("sensor.decent_de1_recent_brews").attributes["shots"]
+    assert [s["shot_id"] for s in shots] == ["20261205T070200", "20261204T232927"]
+    assert shots[0]["beverage_type"] == "espresso"
+
+
+async def test_recent_brews_not_recorded(
+    hass: HomeAssistant, setup_integration: MockConfigEntry
+) -> None:
+    """The list is kept out of the recorder."""
+    from custom_components.decent_de1.sensor import DecentSensor
+
+    assert "shots" in DecentSensor._unrecorded_attributes

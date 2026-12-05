@@ -178,6 +178,10 @@ async def test_links_shots(
     _method, _url, _data, headers = aioclient_mock.mock_calls[0]
     assert headers["Authorization"] == "Basic bWVAZXhhbXBsZS5jb206cHc="
     assert hass.states.get("sensor.decent_de1_last_shot_on_visualizer").state == "unknown"
+    # The recent brews list is linked at startup.
+    await hass.async_block_till_done(wait_background_tasks=True)
+    (row,) = hass.states.get("sensor.decent_de1_recent_brews").attributes["shots"]
+    assert row["visualizer_url"] == "https://visualizer.coffee/shots/v-1"
 
     freezer.tick(timedelta(seconds=31))
     async_fire_time_changed(hass)

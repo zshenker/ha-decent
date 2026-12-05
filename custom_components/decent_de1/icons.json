@@ -85,6 +85,9 @@
       },
       "brews": {
         "default": "mdi:coffee"
+      },
+      "recent_brews": {
+        "default": "mdi:format-list-bulleted"
       }
     }
   },

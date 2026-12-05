@@ -171,6 +171,22 @@ def is_brew(beverage_type: str | None, profile: str | None) -> bool:
     return not (profile or "").startswith(NON_BREW_TITLE_PREFIXES)
 
 
+def summary_row(summary: ShotSummary) -> dict[str, Any]:
+    """A shot's main numbers, for the Recent brews list."""
+    return {
+        "shot_id": summary.shot_id,
+        "time": summary.time.isoformat() if summary.time else None,
+        "profile": summary.profile,
+        "beverage_type": summary.beverage_type,
+        "dose": summary.dose,
+        "drink_weight": summary.drink_weight,
+        "ratio": summary.ratio,
+        "duration": summary.duration,
+        "enjoyment": summary.enjoyment,
+        "visualizer_url": summary.visualizer_url,
+    }
+
+
 def shot_time_from_id(shot_id: str) -> datetime | None:
     """Fallback time from a shot ID (tablet local time, so only approximate)."""
     try:

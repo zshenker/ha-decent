@@ -16,6 +16,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import DecentApiError, DecentAuthError, DecentClient, DecentError
 from .const import (
@@ -33,11 +34,14 @@ from .const import (
     MAX_BREW_FETCH,
     POWER_CONFIRM_TIMEOUT,
     PROFILE_REFRESH_INTERVAL,
+    RECENT_BREWS,
+    RECENT_SCAN_LIMIT,
     SHOT_CHECK_INTERVAL,
     SHOT_SETTLE_WINDOW,
     SHOT_STATES,
     SLEEP_STATES,
     STORAGE_VERSION,
+    VISUALIZER_HISTORY_DAYS,
     VISUALIZER_LINK_DELAYS,
 )
 from .models import (
@@ -49,6 +53,7 @@ from .models import (
     last_number,
     parse_profile,
     parse_shot,
+    summary_row,
 )
 from .visualizer import VisualizerError, loaded_visualizer
 
@@ -135,6 +140,9 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         # to and including the shot ID in _brews_through.
         self.brew_count: int | None = None
         self._brews_through: str | None = None
+        # The newest brews, newest first, for the Recent brews sensor.
+        self.recent_brews: list[dict[str, Any]] = []
+        self._recent_loaded = False
         self._shots_checked = False
         self._last_shot_check = 0.0
         self._shot_watch_until = 0.0
@@ -191,12 +199,17 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         if isinstance(brews.get("count"), int) and brews.get("through"):
             self.brew_count = brews["count"]
             self._brews_through = str(brews["through"])
+        recent = stored.get("recent")
+        if isinstance(recent, list):
+            self.recent_brews = [row for row in recent if isinstance(row, dict)]
+            self._recent_loaded = True
 
     async def _async_save_store(self) -> None:
         await self._store.async_save(
             {
                 "profiles": self._title_cache,
                 "brews": {"count": self.brew_count, "through": self._brews_through},
+                "recent": self.recent_brews if self._recent_loaded else None,
             }
         )
 
@@ -270,6 +283,14 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         self._shots_checked = True
         if not shot_ids:
             return
+        if first_check:
+            self.config_entry.async_create_background_task(
+                self.hass,
+                self._async_load_recent(shot_ids)
+                if not self._recent_loaded
+                else self.async_link_recent(),
+                f"{DOMAIN} recent brews",
+            )
         newest = shot_ids[-1]
         if self.last_shot and self.last_shot.shot_id == newest:
             await self._count_brews(shot_ids)
@@ -333,6 +354,8 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
                     break  # try again at the next check
             if is_brew(summary.beverage_type, summary.profile):
                 count += 1
+                if summary.time is not None:
+                    self._add_recent([summary_row(summary)])
             through = shot_id
         if through != self._brews_through:
             self.brew_count = count
@@ -369,6 +392,70 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         """A Visualizer account was signed in: link the current shot quietly."""
         if self.last_shot and not self.last_shot.visualizer_url:
             self._schedule_link(self.last_shot, (1,), notify=False)
+        if self._recent_loaded:
+            self.config_entry.async_create_background_task(
+                self.hass, self.async_link_recent(), f"{DOMAIN} link recent brews"
+            )
+
+    # Recent brews --------------------------------------------------------
+
+    def _add_recent(self, rows: list[dict[str, Any]]) -> None:
+        """Merge rows into the recent list (existing rows win), newest first."""
+        merged = {row["shot_id"]: row for row in rows}
+        merged.update({row["shot_id"]: row for row in self.recent_brews})
+        self.recent_brews = sorted(merged.values(), key=lambda row: row["shot_id"], reverse=True)[
+            :RECENT_BREWS
+        ]
+
+    async def _async_load_recent(self, shot_ids: list[str]) -> None:
+        """Fill the recent list the first time, from the newest shot files."""
+        rows: list[dict[str, Any]] = []
+        for shot_id in reversed(shot_ids[-RECENT_SCAN_LIMIT:]):
+            if len(rows) >= RECENT_BREWS:
+                break
+            try:
+                summary = await self._fetch_summary(shot_id)
+            except DecentError as err:
+                LOGGER.debug("Could not read shot %s for recent brews: %s", shot_id, err)
+                return  # try again at the next start
+            if summary.time is not None and is_brew(summary.beverage_type, summary.profile):
+                rows.append(summary_row(summary))
+        async with self._lock:
+            self._add_recent(rows)
+            self._recent_loaded = True
+            await self._async_save_store()
+        self.async_update_listeners()
+        await self.async_link_recent()
+
+    async def async_link_recent(self) -> None:
+        """Find Visualizer links for recent brews that lack one."""
+        client = loaded_visualizer(self.hass)
+        if client is None:
+            return
+        cutoff = dt_util.utcnow() - timedelta(days=VISUALIZER_HISTORY_DAYS)
+        days: dict[str, list[tuple[dict[str, Any], float]]] = {}
+        for row in self.recent_brews:
+            when = dt_util.parse_datetime(row.get("time") or "")
+            if row.get("visualizer_url") or when is None or when < cutoff:
+                continue
+            days.setdefault(dt_util.as_utc(when).date().isoformat(), []).append(
+                (row, when.timestamp())
+            )
+        changed = False
+        # One request per day (Visualizer lists shots by UTC day).
+        for rows in days.values():
+            try:
+                items = await client.shots_on_day_of(rows[0][1])
+            except VisualizerError as err:
+                LOGGER.debug("Visualizer lookup for recent brews failed: %s", err)
+                break
+            for row, clock in rows:
+                if found := client.match(items, clock):
+                    row["visualizer_url"] = client.shot_url(found)
+                    changed = True
+        if changed:
+            await self._async_save_store()
+            self.async_update_listeners()
 
     @callback
     def _schedule_link(
@@ -407,6 +494,10 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             self._schedule_link(summary, remaining, notify=notify)
             return
         summary.visualizer_url = client.shot_url(shot_id)
+        for row in self.recent_brews:
+            if row.get("shot_id") == summary.shot_id:
+                row["visualizer_url"] = summary.visualizer_url
+                await self._async_save_store()
         if notify:
             self._notify(EVENT_VISUALIZER_LINKED, summary)
         self.async_update_listeners()

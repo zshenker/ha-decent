@@ -27,6 +27,12 @@ NON_BREW_TYPES: Final = frozenset({"cleaning", "calibrate"})
 NON_BREW_TITLE_PREFIXES: Final = ("Cleaning/", "Test/")
 # At most this many new shot files are read in one go to count brews.
 MAX_BREW_FETCH: Final = 50
+# The Recent brews sensor lists this many brews. To fill it the first time,
+# up to RECENT_SCAN_LIMIT of the newest shot files are read.
+RECENT_BREWS: Final = 20
+RECENT_SCAN_LIMIT: Final = 60
+# Free Visualizer accounts only list the last month's shots.
+VISUALIZER_HISTORY_DAYS: Final = 31
 
 # How long after a shot ends to keep looking for the new shot file (the app
 # saves it a few seconds after the pour, once the scale settles).

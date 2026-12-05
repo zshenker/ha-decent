@@ -85,18 +85,27 @@ class VisualizerClient:
             raise VisualizerError("Unexpected /me payload")
         return result
 
-    async def find_shot(self, clock: float) -> str | None:
-        """Return the ID of the account's shot that started at ``clock``."""
+    async def shots_on_day_of(self, clock: float) -> list[dict[str, Any]]:
+        """Return the account's shots that started on the day (UTC) of ``clock``."""
         day = datetime.fromtimestamp(clock, UTC).date().isoformat()
         result = await self._get("/shots", {"start_date": day, "items": 100})
         items = result.get("data") if isinstance(result, dict) else None
-        for item in items or []:
+        return [item for item in items or [] if isinstance(item, dict)]
+
+    @staticmethod
+    def match(items: list[dict[str, Any]], clock: float) -> str | None:
+        """Return the ID of the shot in ``items`` that started at ``clock``."""
+        for item in items:
             try:
                 if abs(int(item["clock"]) - int(clock)) <= CLOCK_TOLERANCE:
                     return str(item["id"])
             except (KeyError, TypeError, ValueError):
                 continue
         return None
+
+    async def find_shot(self, clock: float) -> str | None:
+        """Return the ID of the account's shot that started at ``clock``."""
+        return self.match(await self.shots_on_day_of(clock), clock)
 
     @staticmethod
     def shot_url(shot_id: str) -> str:

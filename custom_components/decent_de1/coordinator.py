@@ -13,6 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -24,6 +25,8 @@ from .const import (
     DEFAULT_IDLE_INTERVAL,
     DEFAULT_SLEEP_INTERVAL,
     DOMAIN,
+    EVENT_SHOT_COMPLETED,
+    EVENT_VISUALIZER_LINKED,
     IDLE_STATES,
     LIVE_KEYS,
     LOGGER,
@@ -33,6 +36,7 @@ from .const import (
     SHOT_STATES,
     SLEEP_STATES,
     STORAGE_VERSION,
+    VISUALIZER_LINK_DELAYS,
 )
 from .models import (
     MachineInfo,
@@ -43,6 +47,7 @@ from .models import (
     parse_profile,
     parse_shot,
 )
+from .visualizer import VisualizerError, loaded_visualizer
 
 type DecentConfigEntry = ConfigEntry[DecentCoordinator]
 
@@ -130,8 +135,10 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         self._shot_watch_until = 0.0
         self._last_profile_check = 0.0
         self._prev_state: str | None = None
-        self._shot_listeners: list[Callable[[ShotSummary], None]] = []
+        self._shot_listeners: list[Callable[[str, ShotSummary], None]] = []
         self._lock = asyncio.Lock()
+        self._link_unsub: Callable[[], None] | None = None
+        entry.async_on_unload(self._cancel_link)
 
     # Settings ------------------------------------------------------------
 
@@ -156,9 +163,9 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
 
     @callback
     def async_add_shot_listener(
-        self, listener: Callable[[ShotSummary], None]
+        self, listener: Callable[[str, ShotSummary], None]
     ) -> Callable[[], None]:
-        """Call ``listener`` whenever a new shot is found."""
+        """Call ``listener(event_type, shot)`` for new and newly linked shots."""
         self._shot_listeners.append(listener)
 
         @callback
@@ -255,8 +262,57 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         self._shot_watch_until = 0.0
         self._seed_from_shot(summary)
         if not first_check:
-            for listener in list(self._shot_listeners):
-                listener(summary)
+            self._notify(EVENT_SHOT_COMPLETED, summary)
+        # Startup: one quick look. New shot: wait for the tablet's upload.
+        self._schedule_link(summary, (30,) if first_check else VISUALIZER_LINK_DELAYS)
+
+    def _notify(self, event_type: str, summary: ShotSummary) -> None:
+        for listener in list(self._shot_listeners):
+            listener(event_type, summary)
+
+    # Visualizer ----------------------------------------------------------
+
+    @callback
+    def _cancel_link(self) -> None:
+        if self._link_unsub:
+            self._link_unsub()
+            self._link_unsub = None
+
+    @callback
+    def _schedule_link(self, summary: ShotSummary, delays: tuple[int, ...]) -> None:
+        """Look for the shot on Visualizer after each delay until found."""
+        self._cancel_link()
+        if not delays or summary.time is None:
+            return
+
+        @callback
+        def _run(_now: Any) -> None:
+            self._link_unsub = None
+            self.config_entry.async_create_background_task(
+                self.hass,
+                self._async_try_link(summary, delays[1:]),
+                f"{DOMAIN} visualizer link {summary.shot_id}",
+            )
+
+        self._link_unsub = async_call_later(self.hass, delays[0], _run)
+
+    async def _async_try_link(self, summary: ShotSummary, remaining: tuple[int, ...]) -> None:
+        if self.last_shot is not summary or summary.time is None:
+            return
+        client = loaded_visualizer(self.hass)
+        if client is None:
+            return
+        try:
+            shot_id = await client.find_shot(summary.time.timestamp())
+        except VisualizerError as err:
+            LOGGER.debug("Visualizer lookup for %s failed: %s", summary.shot_id, err)
+            shot_id = None
+        if shot_id is None:
+            self._schedule_link(summary, remaining)
+            return
+        summary.visualizer_url = client.shot_url(shot_id)
+        self._notify(EVENT_VISUALIZER_LINKED, summary)
+        self.async_update_listeners()
 
     def _seed_from_shot(self, summary: ShotSummary) -> None:
         """Use the settings saved with a shot to fill in values we lack."""

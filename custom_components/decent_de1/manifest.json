@@ -1,13 +1,20 @@
 {
   "domain": "decent_de1",
   "name": "Decent Espresso",
-  "codeowners": ["@zshenker"],
+  "codeowners": [
+    "@zshenker"
+  ],
   "config_flow": true,
+  "dependencies": [
+    "auth"
+  ],
   "documentation": "https://github.com/zshenker/ha-decent",
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/zshenker/ha-decent/issues",
-  "loggers": ["custom_components.decent_de1"],
+  "loggers": [
+    "custom_components.decent_de1"
+  ],
   "requirements": [],
   "version": "0.1.0"
 }

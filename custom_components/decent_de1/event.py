@@ -6,7 +6,7 @@ from homeassistant.components.event import EventEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import EVENT_SHOT_COMPLETED
+from .const import EVENT_SHOT_COMPLETED, EVENT_VISUALIZER_LINKED
 from .coordinator import DecentConfigEntry, DecentCoordinator
 from .entity import DecentEntity
 from .models import ShotSummary
@@ -27,7 +27,7 @@ class DecentShotEvent(DecentEntity, EventEntity):
     """Fires when a new shot is saved, with its summary as attributes."""
 
     _attr_translation_key = "shot"
-    _attr_event_types = [EVENT_SHOT_COMPLETED]  # noqa: RUF012
+    _attr_event_types = [EVENT_SHOT_COMPLETED, EVENT_VISUALIZER_LINKED]  # noqa: RUF012
 
     def __init__(self, coordinator: DecentCoordinator) -> None:
         """Initialize the event entity."""
@@ -41,6 +41,6 @@ class DecentShotEvent(DecentEntity, EventEntity):
         )
 
     @callback
-    def _handle_shot(self, shot: ShotSummary) -> None:
-        self._trigger_event(EVENT_SHOT_COMPLETED, shot.as_dict())
+    def _handle_shot(self, event_type: str, shot: ShotSummary) -> None:
+        self._trigger_event(event_type, shot.as_dict())
         self.async_write_ha_state()

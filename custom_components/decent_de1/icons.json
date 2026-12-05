@@ -79,6 +79,9 @@
       },
       "last_shot_ey": {
         "default": "mdi:percent"
+      },
+      "last_shot_visualizer": {
+        "default": "mdi:chart-line"
       }
     }
   },

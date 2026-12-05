@@ -324,6 +324,11 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
         value_fn=_shot(lambda s: s.enjoyment),
     ),
     DecentSensorEntityDescription(
+        key="last_shot_visualizer",
+        translation_key="last_shot_visualizer",
+        value_fn=_shot(lambda s: s.visualizer_url),
+    ),
+    DecentSensorEntityDescription(
         key="last_shot_tds",
         translation_key="last_shot_tds",
         native_unit_of_measurement=PERCENTAGE,

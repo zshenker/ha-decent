@@ -74,3 +74,20 @@ LIVE_KEYS: Final = (
 )
 
 EVENT_SHOT_COMPLETED: Final = "shot_completed"
+
+# Config entry kinds: a DE1 (default) or a Visualizer.coffee account.
+CONF_ENTRY_TYPE: Final = "entry_type"
+ENTRY_TYPE_VISUALIZER: Final = "visualizer"
+
+# Visualizer.coffee (link only, OAuth with PKCE). The client ID belongs to a
+# non-confidential app registered at https://visualizer.coffee/oauth/applications
+# with the redirect URI https://my.home-assistant.io/redirect/oauth.
+VISUALIZER_CLIENT_ID: Final = ""
+VISUALIZER_AUTHORIZE_URL: Final = "https://visualizer.coffee/oauth/authorize"
+VISUALIZER_TOKEN_URL: Final = "https://visualizer.coffee/oauth/token"
+VISUALIZER_API: Final = "https://visualizer.coffee/api"
+VISUALIZER_SHOT_URL: Final = "https://visualizer.coffee/shots/{id}"
+VISUALIZER_SCOPE: Final = "read"
+# After a shot, look for its Visualizer upload at these delays (seconds).
+VISUALIZER_LINK_DELAYS: Final = (60, 300, 900)
+EVENT_VISUALIZER_LINKED: Final = "visualizer_linked"

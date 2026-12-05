@@ -1,20 +1,6 @@
 {
   "config": {
     "step": {
-      "user": {
-        "title": "Connect to your DE1",
-        "description": "Needs the Advanced REST API extension running in the DE1 app on the machine's tablet.",
-        "data": {
-          "host": "Host",
-          "port": "Port",
-          "auth_key": "Authentication key"
-        },
-        "data_description": {
-          "host": "IP address or host name of the tablet on your DE1.",
-          "port": "Port of the Advanced REST API plugin (8888 unless you changed it).",
-          "auth_key": "Only needed if you turned on authentication in the plugin's settings."
-        }
-      },
       "reconfigure": {
         "title": "Change connection",
         "data": {
@@ -34,6 +20,34 @@
         "data": {
           "auth_key": "Authentication key"
         }
+      },
+      "de1": {
+        "title": "Connect to your DE1",
+        "description": "Needs the Advanced REST API extension running in the DE1 app on the machine's tablet.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "auth_key": "Authentication key"
+        },
+        "data_description": {
+          "host": "IP address or host name of the tablet on your DE1.",
+          "port": "Port of the Advanced REST API plugin (8888 unless you changed it).",
+          "auth_key": "Only needed if you turned on authentication in the plugin's settings."
+        }
+      },
+      "user": {
+        "title": "Add to Decent Espresso",
+        "menu_options": {
+          "de1": "A Decent DE1 machine",
+          "visualizer": "A Visualizer.coffee account (links shots to their Visualizer pages)"
+        }
+      },
+      "pick_implementation": {
+        "title": "Pick authentication method"
+      },
+      "reauth_visualizer": {
+        "title": "Sign in to Visualizer again",
+        "description": "The Visualizer.coffee sign-in has expired or was revoked. Sign in again to keep linking shots."
       }
     },
     "error": {
@@ -44,7 +58,22 @@
     "abort": {
       "already_configured": "This DE1 is already set up.",
       "reconfigure_successful": "Connection updated.",
-      "reauth_successful": "Authentication key updated."
+      "reauth_successful": "Authentication key updated.",
+      "visualizer_unavailable": "Visualizer sign-in isn't available in this version.",
+      "wrong_account": "That's a different Visualizer account from the one set up here.",
+      "not_supported": "There's nothing to reconfigure for a Visualizer account.",
+      "already_in_progress": "Setup is already in progress.",
+      "missing_configuration": "Visualizer sign-in isn't configured.",
+      "authorize_url_timeout": "Timed out generating the Visualizer sign-in link.",
+      "no_url_available": "No URL available. Check that Home Assistant's URL is configured.",
+      "oauth_error": "Visualizer returned invalid token data.",
+      "oauth_failed": "Couldn't sign in to Visualizer.",
+      "oauth_timeout": "Timed out getting the Visualizer token.",
+      "oauth_unauthorized": "Visualizer refused the sign-in.",
+      "user_rejected_authorize": "Sign-in was cancelled."
+    },
+    "create_entry": {
+      "default": "Signed in to Visualizer."
     }
   },
   "options": {
@@ -80,7 +109,8 @@
         "state_attributes": {
           "event_type": {
             "state": {
-              "shot_completed": "Shot completed"
+              "shot_completed": "Shot completed",
+              "visualizer_linked": "Linked to Visualizer"
             }
           }
         }
@@ -211,6 +241,9 @@
       },
       "last_shot_ey": {
         "name": "Last shot extraction yield"
+      },
+      "last_shot_visualizer": {
+        "name": "Last shot on Visualizer"
       }
     }
   },

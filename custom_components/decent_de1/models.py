@@ -148,6 +148,7 @@ class ShotSummary:
     grinder_model: str | None = None
     grinder_setting: str | None = None
     notes: str | None = None
+    visualizer_url: str | None = None
     # Not part of the summary output; used to seed state while the machine sleeps.
     settings: dict[str, Any] = field(default_factory=dict, repr=False)
     machine: MachineInfo = field(default_factory=MachineInfo, repr=False)

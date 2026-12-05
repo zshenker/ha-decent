@@ -23,6 +23,7 @@ from .api import SHOT_ID_RE, UPLOAD_NAME_RE, DecentApiError, DecentError
 from .const import DOMAIN
 from .coordinator import DecentConfigEntry, DecentCoordinator
 from .models import parse_profile, parse_sdb_row, parse_shot
+from .visualizer import VisualizerError, is_visualizer_entry, loaded_visualizer
 
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 ATTR_FILENAME = "filename"
@@ -89,7 +90,7 @@ SCHEMAS: dict[str, vol.Schema] = {
 def _coordinator(hass: HomeAssistant, call: ServiceCall) -> DecentCoordinator:
     entry_id = call.data[ATTR_CONFIG_ENTRY_ID]
     entry: DecentConfigEntry | None = hass.config_entries.async_get_entry(entry_id)
-    if entry is None or entry.domain != DOMAIN:
+    if entry is None or entry.domain != DOMAIN or is_visualizer_entry(entry):
         raise ServiceValidationError(
             translation_domain=DOMAIN,
             translation_key="entry_not_found",
@@ -213,7 +214,14 @@ async def _get_shot(
             translation_key="shot_not_found",
             translation_placeholders={"shot_id": shot_id},
         ) from err
-    result: dict[str, Any] = {"summary": parse_shot(shot_id, data).as_dict()}
+    summary = parse_shot(shot_id, data)
+    if (client := loaded_visualizer(hass)) and summary.time:
+        try:
+            if found := await client.find_shot(summary.time.timestamp()):
+                summary.visualizer_url = client.shot_url(found)
+        except VisualizerError:
+            pass
+    result: dict[str, Any] = {"summary": summary.as_dict()}
     if call.data[ATTR_INCLUDE_CURVES]:
         result["shot"] = data
     return result

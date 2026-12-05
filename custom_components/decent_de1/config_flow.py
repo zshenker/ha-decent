@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import logging
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.config_entries import (
     ConfigEntry,
-    ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
 )
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import callback
-from homeassistant.helpers import selector
+from homeassistant.helpers import config_entry_oauth2_flow, selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import DecentAuthError, DecentClient, DecentError
 from .const import (
     CONF_AUTH_KEY,
+    CONF_ENTRY_TYPE,
     CONF_IDLE_INTERVAL,
     CONF_SLEEP_INTERVAL,
     DEFAULT_IDLE_INTERVAL,
@@ -28,7 +29,15 @@ from .const import (
     DEFAULT_PORT,
     DEFAULT_SLEEP_INTERVAL,
     DOMAIN,
+    ENTRY_TYPE_VISUALIZER,
     LOGGER,
+    VISUALIZER_SCOPE,
+)
+from .visualizer import (
+    VisualizerClient,
+    VisualizerError,
+    async_register_visualizer,
+    is_visualizer_entry,
 )
 
 _PASSWORD = selector.TextSelector(
@@ -51,10 +60,23 @@ def _connection_schema(defaults: Mapping[str, Any]) -> vol.Schema:
     )
 
 
-class DecentConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Set up a DE1 running the Advanced REST API plugin."""
+class DecentConfigFlow(
+    config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=DOMAIN
+):
+    """Set up a DE1 (Advanced REST API plugin) or a Visualizer.coffee account."""
 
     VERSION = 1
+    DOMAIN = DOMAIN
+
+    @property
+    def logger(self) -> logging.Logger:
+        """Return the logger for the OAuth flow."""
+        return LOGGER
+
+    @property
+    def extra_authorize_data(self) -> dict[str, Any]:
+        """Ask Visualizer for read access only."""
+        return {"scope": VISUALIZER_SCOPE}
 
     async def _validate(self, data: Mapping[str, Any]) -> str | None:
         """Return an error key, or None when the tablet answers."""
@@ -79,6 +101,42 @@ class DecentConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        """Choose what to add (only the DE1 when Visualizer isn't available)."""
+        if async_register_visualizer(self.hass):
+            return self.async_show_menu(step_id="user", menu_options=["de1", "visualizer"])
+        return await self.async_step_de1()
+
+    async def async_step_visualizer(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Sign in to Visualizer.coffee."""
+        if not async_register_visualizer(self.hass):
+            return self.async_abort(reason="visualizer_unavailable")
+        return await self.async_step_pick_implementation()
+
+    async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
+        """Create (or update, on reauth) the Visualizer account entry."""
+        token = data["token"]["access_token"]
+
+        async def _token() -> str:
+            return token
+
+        try:
+            me = await VisualizerClient(async_get_clientsession(self.hass), _token).me()
+        except VisualizerError as err:
+            LOGGER.debug("Visualizer /me failed: %s", err)
+            return self.async_abort(reason="oauth_failed")
+        await self.async_set_unique_id(f"visualizer_{me['id']}")
+        data = {**data, CONF_ENTRY_TYPE: ENTRY_TYPE_VISUALIZER}
+        if self.source == "reauth":
+            self._abort_if_unique_id_mismatch(reason="wrong_account")
+            return self.async_update_reload_and_abort(self._get_reauth_entry(), data=data)
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(title=f"Visualizer ({me.get('name')})", data=data)
+
+    async def async_step_de1(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         """Ask for the tablet's address."""
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -90,7 +148,7 @@ class DecentConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(title=DEFAULT_NAME, data=user_input)
             errors["base"] = error
         return self.async_show_form(
-            step_id="user",
+            step_id="de1",
             data_schema=_connection_schema(user_input or {}),
             errors=errors,
         )
@@ -100,6 +158,8 @@ class DecentConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Change the address, port or key."""
         entry = self._get_reconfigure_entry()
+        if is_visualizer_entry(entry):
+            return self.async_abort(reason="not_supported")
         errors: dict[str, str] = {}
         if user_input is not None:
             user_input[CONF_HOST] = user_input[CONF_HOST].strip()
@@ -117,8 +177,18 @@ class DecentConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> ConfigFlowResult:
-        """The tablet rejected the key."""
+        """The tablet rejected the key, or the Visualizer sign-in expired."""
+        if entry_data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_VISUALIZER:
+            return await self.async_step_reauth_visualizer()
         return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_visualizer(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm signing in to Visualizer again."""
+        if user_input is None:
+            return self.async_show_form(step_id="reauth_visualizer")
+        return await self.async_step_visualizer()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
@@ -138,6 +208,12 @@ class DecentConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({vol.Optional(CONF_AUTH_KEY): _PASSWORD}),
             errors=errors,
         )
+
+    @classmethod
+    @callback
+    def async_supports_options_flow(cls, config_entry: ConfigEntry) -> bool:
+        """Only DE1 entries have options."""
+        return not is_visualizer_entry(config_entry)
 
     @staticmethod
     @callback

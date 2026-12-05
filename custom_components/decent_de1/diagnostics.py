@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import CONF_AUTH_KEY
 from .coordinator import DecentConfigEntry
+from .visualizer import is_visualizer_entry
 
 TO_REDACT = {CONF_AUTH_KEY, CONF_HOST, "bean_notes", "notes"}
 
@@ -18,6 +19,8 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: DecentConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
+    if is_visualizer_entry(entry):
+        return {"entry_type": "visualizer", "loaded": entry.state.value}
     coordinator = entry.runtime_data
     data = coordinator.data
     return {

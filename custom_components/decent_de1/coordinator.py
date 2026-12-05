@@ -1,0 +1,370 @@
+"""Data update coordinator for the Decent Espresso integration."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import timedelta
+import time
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from .api import DecentApiError, DecentAuthError, DecentClient, DecentError
+from .const import (
+    ACTIVE_INTERVAL,
+    CONF_IDLE_INTERVAL,
+    CONF_SLEEP_INTERVAL,
+    DEFAULT_IDLE_INTERVAL,
+    DEFAULT_SLEEP_INTERVAL,
+    DOMAIN,
+    IDLE_STATES,
+    LIVE_KEYS,
+    LOGGER,
+    PROFILE_REFRESH_INTERVAL,
+    SHOT_CHECK_INTERVAL,
+    SHOT_SETTLE_WINDOW,
+    SHOT_STATES,
+    SLEEP_STATES,
+    STORAGE_VERSION,
+)
+from .models import (
+    MachineInfo,
+    ProfileInfo,
+    ShotSummary,
+    filename_from_title,
+    last_number,
+    parse_profile,
+    parse_shot,
+)
+
+type DecentConfigEntry = ConfigEntry[DecentCoordinator]
+
+# Values that /api/status/details only reports while the machine is idle, but
+# that stay true while it sleeps, so the last value is kept.
+STICKY_KEYS = (
+    "water_level_ml",
+    "espresso_count",
+    "steaming_count",
+    "profile",
+    "bean_brand",
+    "bean_type",
+    "bean_notes",
+    "roast_date",
+    "roast_level",
+)
+# Shot-file settings used to seed sticky values before the first idle poll.
+SETTINGS_SEED = {
+    "espresso_count": "espresso_count",
+    "steaming_count": "steaming_count",
+    "bean_brand": "bean_brand",
+    "bean_type": "bean_type",
+    "bean_notes": "bean_notes",
+    "roast_date": "roast_date",
+    "roast_level": "roast_level",
+}
+
+
+@dataclass(slots=True)
+class DecentData:
+    """One poll of the machine."""
+
+    state: str
+    substate: str | None
+    details: dict[str, Any]
+    sticky: dict[str, Any]
+    live: dict[str, float | None] = field(default_factory=dict)
+
+    @property
+    def is_awake(self) -> bool:
+        """Return True unless the machine is asleep or going to sleep."""
+        return self.state not in SLEEP_STATES
+
+    @property
+    def is_idle(self) -> bool:
+        """Return True when the machine is awake and idle."""
+        return self.state in IDLE_STATES
+
+    def value(self, key: str) -> Any:
+        """Return a detail, falling back to the last known value for sticky keys."""
+        if key in self.details:
+            return self.details[key]
+        return self.sticky.get(key)
+
+
+class DecentCoordinator(DataUpdateCoordinator[DecentData]):
+    """Polls the tablet; also tracks profiles and the latest shot."""
+
+    config_entry: DecentConfigEntry
+
+    def __init__(
+        self, hass: HomeAssistant, entry: DecentConfigEntry, client: DecentClient
+    ) -> None:
+        """Initialize the coordinator."""
+        super().__init__(
+            hass,
+            LOGGER,
+            config_entry=entry,
+            name=DOMAIN,
+            update_interval=timedelta(seconds=self._idle_interval(entry)),
+        )
+        self.client = client
+        self.profiles: dict[str, ProfileInfo] = {}
+        self.last_shot: ShotSummary | None = None
+        self.machine = MachineInfo()
+        self.sdb_available: bool | None = None
+        self._selected_file: str | None = None
+        self._sticky: dict[str, Any] = {}
+        self._store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
+        )
+        self._title_cache: dict[str, dict[str, Any]] = {}
+        self._shots_checked = False
+        self._last_shot_check = 0.0
+        self._shot_watch_until = 0.0
+        self._last_profile_check = 0.0
+        self._prev_state: str | None = None
+        self._shot_listeners: list[Callable[[ShotSummary], None]] = []
+        self._lock = asyncio.Lock()
+
+    # Settings ------------------------------------------------------------
+
+    @staticmethod
+    def _idle_interval(entry: ConfigEntry) -> int:
+        return int(entry.options.get(CONF_IDLE_INTERVAL, DEFAULT_IDLE_INTERVAL))
+
+    @staticmethod
+    def _sleep_interval(entry: ConfigEntry) -> int:
+        return int(entry.options.get(CONF_SLEEP_INTERVAL, DEFAULT_SLEEP_INTERVAL))
+
+    def _interval_for(self, state: str) -> timedelta:
+        if state in SLEEP_STATES:
+            seconds = self._sleep_interval(self.config_entry)
+        elif state in IDLE_STATES:
+            seconds = self._idle_interval(self.config_entry)
+        else:
+            seconds = ACTIVE_INTERVAL
+        return timedelta(seconds=seconds)
+
+    # Shot listeners ------------------------------------------------------
+
+    @callback
+    def async_add_shot_listener(
+        self, listener: Callable[[ShotSummary], None]
+    ) -> Callable[[], None]:
+        """Call ``listener`` whenever a new shot is found."""
+        self._shot_listeners.append(listener)
+
+        @callback
+        def _remove() -> None:
+            self._shot_listeners.remove(listener)
+
+        return _remove
+
+    # Update --------------------------------------------------------------
+
+    async def _async_setup(self) -> None:
+        """Load the cached profile titles."""
+        stored = await self._store.async_load() or {}
+        self._title_cache = stored.get("profiles", {})
+
+    async def _async_update_data(self) -> DecentData:
+        """Poll the machine, and refresh shots and profiles when due."""
+        try:
+            details = await self.client.get_details()
+        except DecentAuthError as err:
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="invalid_auth"
+            ) from err
+        except DecentError as err:
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="cannot_connect",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+        state = str(details.get("state") or "")
+        now = time.monotonic()
+
+        for key in STICKY_KEYS:
+            if key in details and details[key] not in (None, ""):
+                self._sticky[key] = details[key]
+        if "profile" in details:
+            # The app changed or confirmed its profile; drop our own guess.
+            self._selected_file = None
+
+        if self._prev_state in SHOT_STATES and state not in SHOT_STATES:
+            self._shot_watch_until = now + SHOT_SETTLE_WINDOW
+        self._prev_state = state
+
+        async with self._lock:
+            if (
+                not self._shots_checked
+                or now < self._shot_watch_until
+                or now - self._last_shot_check > SHOT_CHECK_INTERVAL
+            ):
+                await self._refresh_last_shot(now)
+            if not self.profiles or now - self._last_profile_check > PROFILE_REFRESH_INTERVAL:
+                await self._refresh_profiles(now)
+
+        live: dict[str, float | None] = {}
+        if state in SHOT_STATES:
+            live = {key: last_number(details.get(key)) for key in LIVE_KEYS}
+
+        self.update_interval = self._interval_for(state)
+        return DecentData(
+            state=state,
+            substate=details.get("substate"),
+            details=details,
+            sticky=dict(self._sticky),
+            live=live,
+        )
+
+    async def _refresh_last_shot(self, now: float) -> None:
+        """Fetch the newest shot if it changed."""
+        self._last_shot_check = now
+        try:
+            shot_ids = await self.client.list_shots()
+        except DecentError as err:
+            LOGGER.debug("Could not list shots: %s", err)
+            return
+        first_check = not self._shots_checked
+        self._shots_checked = True
+        if not shot_ids:
+            return
+        newest = shot_ids[-1]
+        if self.last_shot and self.last_shot.shot_id == newest:
+            return
+        try:
+            summary = parse_shot(newest, await self.client.get_shot(newest))
+        except DecentApiError as err:
+            # Older shots may only exist in the legacy format.
+            LOGGER.debug("No v2 data for shot %s: %s", newest, err)
+            summary = ShotSummary(shot_id=newest)
+        except DecentError as err:
+            LOGGER.debug("Could not fetch shot %s: %s", newest, err)
+            return
+
+        self.last_shot = summary
+        self._shot_watch_until = 0.0
+        self._seed_from_shot(summary)
+        if not first_check:
+            for listener in list(self._shot_listeners):
+                listener(summary)
+
+    def _seed_from_shot(self, summary: ShotSummary) -> None:
+        """Use the settings saved with a shot to fill in values we lack."""
+        for key, setting in SETTINGS_SEED.items():
+            value = summary.settings.get(setting)
+            if value not in (None, "") and key not in self._sticky:
+                self._sticky[key] = value
+        title = summary.settings.get("profile_title")
+        if title and "profile" not in self._sticky:
+            self._sticky["profile"] = filename_from_title(str(title))
+        if summary.machine != MachineInfo() and summary.machine != self.machine:
+            self.machine = summary.machine
+            self._update_device()
+
+    def _update_device(self) -> None:
+        registry = dr.async_get(self.hass)
+        for device in dr.async_entries_for_config_entry(
+            registry, self.config_entry.entry_id
+        ):
+            registry.async_update_device(
+                device.id,
+                sw_version=self.machine.app_version,
+                hw_version=(
+                    f"Firmware {self.machine.firmware_version}"
+                    if self.machine.firmware_version
+                    else None
+                ),
+            )
+
+    async def _refresh_profiles(self, now: float, force: bool = False) -> None:
+        """Refresh the profile list; read titles only for new files."""
+        self._last_profile_check = now
+        try:
+            names = await self.client.list_profiles()
+        except DecentError as err:
+            LOGGER.debug("Could not list profiles: %s", err)
+            return
+        changed = force
+        profiles: dict[str, ProfileInfo] = {}
+        for name in names:
+            cached = None if force else self._title_cache.get(name)
+            if cached is None:
+                try:
+                    info = parse_profile(name, await self.client.get_profile(name))
+                except DecentError as err:
+                    LOGGER.debug("Could not read profile %s: %s", name, err)
+                    continue
+                self._title_cache[name] = {
+                    "title": info.title,
+                    "hidden": info.hidden,
+                    "beverage_type": info.beverage_type,
+                }
+                changed = True
+            else:
+                info = ProfileInfo(
+                    filename=name,
+                    title=cached.get("title") or name,
+                    hidden=bool(cached.get("hidden")),
+                    beverage_type=cached.get("beverage_type"),
+                )
+            profiles[name] = info
+        for gone in set(self._title_cache) - set(names):
+            del self._title_cache[gone]
+            changed = True
+        self.profiles = profiles
+        if changed:
+            await self._store.async_save({"profiles": self._title_cache})
+
+    async def async_refresh_profiles(self, force: bool = False) -> None:
+        """Refresh profiles now (re-reading every title when forced)."""
+        async with self._lock:
+            await self._refresh_profiles(time.monotonic(), force=force)
+        self.async_update_listeners()
+
+    # Profiles ------------------------------------------------------------
+
+    @property
+    def current_profile_file(self) -> str | None:
+        """Return the file name of the active profile, as best as we can tell."""
+        if self._selected_file in self.profiles:
+            return self._selected_file
+        slug = self.data.value("profile") if self.data else self._sticky.get("profile")
+        if not slug:
+            return None
+        slug = str(slug)
+        matches = sorted(
+            name
+            for name, info in self.profiles.items()
+            if info.slug == slug or name.removesuffix(".tcl") == slug
+        )
+        if not matches:
+            return None
+        shot_file = None
+        if self.last_shot:
+            shot_file = self.last_shot.settings.get("profile_filename")
+        if shot_file and f"{shot_file}.tcl" in matches:
+            return f"{shot_file}.tcl"
+        return matches[0]
+
+    async def async_select_profile(self, filename: str) -> None:
+        """Make a profile active."""
+        await self.client.select_profile(filename)
+        self._selected_file = filename
+        if info := self.profiles.get(filename):
+            self._sticky["profile"] = info.slug
+        await self.async_request_refresh()
+
+    async def async_set_active(self, active: bool) -> None:
+        """Wake the machine or put it to sleep."""
+        await self.client.set_active(active)
+        await self.async_request_refresh()

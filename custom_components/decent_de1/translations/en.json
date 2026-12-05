@@ -1,0 +1,348 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to your DE1",
+        "description": "Needs the Advanced REST API extension running in the DE1 app on the machine's tablet.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "auth_key": "Authentication key"
+        },
+        "data_description": {
+          "host": "IP address or host name of the tablet on your DE1.",
+          "port": "Port of the Advanced REST API plugin (8888 unless you changed it).",
+          "auth_key": "Only needed if you turned on authentication in the plugin's settings."
+        }
+      },
+      "reconfigure": {
+        "title": "Change connection",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "auth_key": "Authentication key"
+        },
+        "data_description": {
+          "host": "IP address or host name of the tablet on your DE1.",
+          "port": "Port of the Advanced REST API plugin (8888 unless you changed it).",
+          "auth_key": "Only needed if you turned on authentication in the plugin's settings."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Authentication key rejected",
+        "description": "The tablet rejected the authentication key. Enter the key set in the plugin's settings, or leave it empty if authentication is off.",
+        "data": {
+          "auth_key": "Authentication key"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the tablet. Check the address, that the DE1 app is open and that the Advanced REST API extension is enabled.",
+      "invalid_auth": "The tablet rejected the authentication key.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This DE1 is already set up.",
+      "reconfigure_successful": "Connection updated.",
+      "reauth_successful": "Authentication key updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Polling",
+        "description": "How often to ask the tablet for updates. While a shot, steam or hot water is running it is asked every 2 seconds.",
+        "data": {
+          "sleep_interval": "While asleep",
+          "idle_interval": "While awake and idle"
+        },
+        "data_description": {
+          "sleep_interval": "Also how quickly Home Assistant notices the machine was woken from the tablet.",
+          "idle_interval": "Shorter gives smoother temperature history, but writes more to the database."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "tablet_charging": {
+        "name": "Tablet charging"
+      }
+    },
+    "button": {
+      "refresh_profiles": {
+        "name": "Refresh profiles"
+      }
+    },
+    "event": {
+      "shot": {
+        "name": "Shot",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "shot_completed": "Shot completed"
+            }
+          }
+        }
+      }
+    },
+    "select": {
+      "profile": {
+        "name": "Profile"
+      }
+    },
+    "switch": {
+      "power": {
+        "name": "Power"
+      }
+    },
+    "sensor": {
+      "state": {
+        "name": "State",
+        "state": {
+          "sleep": "Asleep",
+          "going_to_sleep": "Going to sleep",
+          "idle": "Idle",
+          "busy": "Busy",
+          "espresso": "Espresso",
+          "steam": "Steam",
+          "hot_water": "Hot water",
+          "short_cal": "Short calibration",
+          "self_test": "Self test",
+          "long_cal": "Long calibration",
+          "descale": "Descaling",
+          "fatal_error": "Fatal error",
+          "init": "Starting",
+          "no_request": "No request",
+          "skip_to_next": "Skip to next step",
+          "hot_water_rinse": "Flush",
+          "steam_rinse": "Steam rinse",
+          "refill": "Refill",
+          "clean": "Cleaning",
+          "in_boot_loader": "In boot loader",
+          "air_purge": "Air purge",
+          "sched_idle": "Scheduled idle",
+          "fw_upgrade": "Firmware upgrade"
+        }
+      },
+      "substate": {
+        "name": "Substate"
+      },
+      "head_temperature": {
+        "name": "Group head temperature"
+      },
+      "mix_temperature": {
+        "name": "Mix temperature"
+      },
+      "steam_temperature": {
+        "name": "Steam heater temperature"
+      },
+      "water_level": {
+        "name": "Water level"
+      },
+      "espresso_count": {
+        "name": "Espresso count"
+      },
+      "steaming_count": {
+        "name": "Steaming count"
+      },
+      "tablet_battery": {
+        "name": "Tablet battery"
+      },
+      "bean_brand": {
+        "name": "Bean roaster"
+      },
+      "bean_type": {
+        "name": "Bean"
+      },
+      "roast_level": {
+        "name": "Roast level"
+      },
+      "roast_date": {
+        "name": "Roast date"
+      },
+      "shot_elapsed": {
+        "name": "Shot time"
+      },
+      "shot_pressure": {
+        "name": "Shot pressure"
+      },
+      "shot_flow": {
+        "name": "Shot flow"
+      },
+      "shot_weight": {
+        "name": "Shot weight"
+      },
+      "shot_flow_weight": {
+        "name": "Shot flow by weight"
+      },
+      "shot_basket_temperature": {
+        "name": "Shot basket temperature"
+      },
+      "shot_mix_temperature": {
+        "name": "Shot mix temperature"
+      },
+      "last_shot_time": {
+        "name": "Last shot"
+      },
+      "last_shot_profile": {
+        "name": "Last shot profile"
+      },
+      "last_shot_weight": {
+        "name": "Last shot weight"
+      },
+      "last_shot_dose": {
+        "name": "Last shot dose"
+      },
+      "last_shot_ratio": {
+        "name": "Last shot ratio"
+      },
+      "last_shot_duration": {
+        "name": "Last shot duration"
+      },
+      "last_shot_peak_pressure": {
+        "name": "Last shot peak pressure"
+      },
+      "last_shot_enjoyment": {
+        "name": "Last shot enjoyment"
+      },
+      "last_shot_tds": {
+        "name": "Last shot TDS"
+      },
+      "last_shot_ey": {
+        "name": "Last shot extraction yield"
+      }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Could not reach the DE1 tablet: {error}"
+    },
+    "invalid_auth": {
+      "message": "The DE1 tablet rejected the authentication key."
+    },
+    "command_failed": {
+      "message": "The DE1 tablet did not accept the request: {error}"
+    },
+    "unknown_profile": {
+      "message": "There is no profile called {profile} on the tablet."
+    },
+    "entry_not_found": {
+      "message": "No Decent Espresso entry with ID {entry_id}."
+    },
+    "entry_not_loaded": {
+      "message": "{title} is not loaded."
+    },
+    "sdb_unavailable": {
+      "message": "Shot metadata needs the SDB extension. Enable it in the DE1 app under Settings > App > Extensions > SDB."
+    },
+    "dye_unavailable": {
+      "message": "Planning a shot needs the DYE (Describe Your Espresso) extension enabled in the DE1 app, and a shot it knows about."
+    },
+    "shot_not_found": {
+      "message": "Shot {shot_id} was not found, or has no JSON copy on the tablet."
+    }
+  },
+  "services": {
+    "list_profiles": {
+      "name": "List profiles",
+      "description": "Returns every profile on the tablet, with its title and whether it is active.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The DE1 to use."
+        }
+      }
+    },
+    "get_profile": {
+      "name": "Get profile",
+      "description": "Returns one profile's title and, optionally, its file content.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The DE1 to use."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "Profile file name, such as filter3.tcl."
+        },
+        "include_content": {
+          "name": "Include content",
+          "description": "Also return the profile file itself."
+        }
+      }
+    },
+    "upload_profile": {
+      "name": "Upload profile",
+      "description": "Adds a profile to the tablet. A profile with the same file name is overwritten.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The DE1 to use."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "Letters, numbers, '_', '-' and '.', ending in .tcl."
+        },
+        "content": {
+          "name": "Content",
+          "description": "The profile file, in the DE1 app's .tcl format."
+        },
+        "select": {
+          "name": "Make active",
+          "description": "Make the uploaded profile the active one."
+        }
+      }
+    },
+    "list_shots": {
+      "name": "List shots",
+      "description": "Returns the most recent shots, newest first.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The DE1 to use."
+        },
+        "limit": {
+          "name": "Limit",
+          "description": "How many shots to return."
+        },
+        "include_metadata": {
+          "name": "Include details",
+          "description": "Return beans, grinder, weights and notes for each shot. Needs the SDB extension."
+        }
+      }
+    },
+    "get_shot": {
+      "name": "Get shot",
+      "description": "Returns one shot's summary and, optionally, its full data with curves.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The DE1 to use."
+        },
+        "shot_id": {
+          "name": "Shot ID",
+          "description": "The shot's ID, as returned by List shots (YYYYMMDDTHHMMSS)."
+        },
+        "include_curves": {
+          "name": "Include curves",
+          "description": "Also return the full shot, with pressure, flow, weight and temperature curves. This can be several hundred KB."
+        }
+      }
+    },
+    "plan_next_shot": {
+      "name": "Plan next shot",
+      "description": "Copies a past shot's beans, grinder, dose and profile into the next shot. Needs the DYE extension.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The DE1 to use."
+        },
+        "shot_id": {
+          "name": "Shot ID",
+          "description": "The shot to copy, as returned by List shots."
+        }
+      }
+    }
+  }
+}

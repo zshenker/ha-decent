@@ -1,0 +1,105 @@
+{
+  "entity": {
+    "button": {
+      "refresh_profiles": {
+        "default": "mdi:refresh"
+      }
+    },
+    "event": {
+      "shot": {
+        "default": "mdi:coffee"
+      }
+    },
+    "select": {
+      "profile": {
+        "default": "mdi:chart-bell-curve-cumulative"
+      }
+    },
+    "switch": {
+      "power": {
+        "default": "mdi:coffee-maker",
+        "state": {
+          "off": "mdi:coffee-maker-outline"
+        }
+      }
+    },
+    "sensor": {
+      "state": {
+        "default": "mdi:coffee-maker",
+        "state": {
+          "sleep": "mdi:sleep",
+          "espresso": "mdi:coffee",
+          "steam": "mdi:kettle-steam",
+          "hot_water": "mdi:water-boiler",
+          "hot_water_rinse": "mdi:water",
+          "fatal_error": "mdi:alert"
+        }
+      },
+      "substate": {
+        "default": "mdi:information-outline"
+      },
+      "water_level": {
+        "default": "mdi:cup-water"
+      },
+      "espresso_count": {
+        "default": "mdi:counter"
+      },
+      "steaming_count": {
+        "default": "mdi:counter"
+      },
+      "bean_brand": {
+        "default": "mdi:store"
+      },
+      "bean_type": {
+        "default": "mdi:seed"
+      },
+      "roast_level": {
+        "default": "mdi:fire"
+      },
+      "roast_date": {
+        "default": "mdi:calendar"
+      },
+      "shot_flow_weight": {
+        "default": "mdi:scale"
+      },
+      "last_shot_time": {
+        "default": "mdi:coffee"
+      },
+      "last_shot_profile": {
+        "default": "mdi:chart-bell-curve-cumulative"
+      },
+      "last_shot_ratio": {
+        "default": "mdi:division"
+      },
+      "last_shot_enjoyment": {
+        "default": "mdi:star"
+      },
+      "last_shot_tds": {
+        "default": "mdi:water-percent"
+      },
+      "last_shot_ey": {
+        "default": "mdi:percent"
+      }
+    }
+  },
+  "services": {
+    "list_profiles": {
+      "service": "mdi:format-list-bulleted"
+    },
+    "get_profile": {
+      "service": "mdi:file-document-outline"
+    },
+    "upload_profile": {
+      "service": "mdi:upload"
+    },
+    "list_shots": {
+      "service": "mdi:history"
+    },
+    "get_shot": {
+      "service": "mdi:coffee"
+    },
+    "plan_next_shot": {
+      "service": "mdi:clipboard-text-clock-outline"
+    }
+  }
+}

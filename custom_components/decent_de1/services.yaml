@@ -1,0 +1,75 @@
+list_profiles:
+  fields:
+    config_entry_id: &entry
+      required: true
+      selector:
+        config_entry:
+          integration: decent_de1
+
+get_profile:
+  fields:
+    config_entry_id: *entry
+    filename:
+      required: true
+      example: filter3.tcl
+      selector:
+        text:
+    include_content:
+      default: true
+      selector:
+        boolean:
+
+upload_profile:
+  fields:
+    config_entry_id: *entry
+    filename:
+      required: true
+      example: my_profile.tcl
+      selector:
+        text:
+    content:
+      required: true
+      selector:
+        text:
+          multiline: true
+    select:
+      default: false
+      selector:
+        boolean:
+
+list_shots:
+  fields:
+    config_entry_id: *entry
+    limit:
+      default: 20
+      selector:
+        number:
+          min: 1
+          max: 10000
+          mode: box
+    include_metadata:
+      default: false
+      selector:
+        boolean:
+
+get_shot:
+  fields:
+    config_entry_id: *entry
+    shot_id:
+      required: true
+      example: "20261204T232927"
+      selector:
+        text:
+    include_curves:
+      default: false
+      selector:
+        boolean:
+
+plan_next_shot:
+  fields:
+    config_entry_id: *entry
+    shot_id:
+      required: true
+      example: "20261204T232927"
+      selector:
+        text:

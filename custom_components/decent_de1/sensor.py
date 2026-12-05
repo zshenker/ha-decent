@@ -1,0 +1,372 @@
+"""Sensors for the Decent Espresso integration."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfMass,
+    UnitOfPressure,
+    UnitOfTemperature,
+    UnitOfTime,
+    UnitOfVolume,
+    UnitOfVolumeFlowRate,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.typing import StateType
+
+from .const import STATE_MAP
+from .coordinator import DecentConfigEntry, DecentCoordinator
+from .entity import DecentEntity
+from .models import ShotSummary
+
+PARALLEL_UPDATES = 0
+
+
+def _number(value: Any, digits: int | None = 1) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(number, digits) if digits is not None else number
+
+
+def _int(value: Any) -> int | None:
+    number = _number(value, None)
+    return int(number) if number is not None else None
+
+
+def _text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _idle_number(key: str, digits: int = 1) -> Callable[[DecentCoordinator], float | None]:
+    """A value that is only meaningful while the machine is awake and idle."""
+
+    def _value(coordinator: DecentCoordinator) -> float | None:
+        data = coordinator.data
+        if not data.is_idle:
+            return None
+        return _number(data.details.get(key), digits)
+
+    return _value
+
+
+def _live(key: str, digits: int = 1) -> Callable[[DecentCoordinator], float | None]:
+    def _value(coordinator: DecentCoordinator) -> float | None:
+        return _number(coordinator.data.live.get(key), digits)
+
+    return _value
+
+
+def _sticky_int(key: str) -> Callable[[DecentCoordinator], int | None]:
+    def _value(coordinator: DecentCoordinator) -> int | None:
+        return _int(coordinator.data.value(key))
+
+    return _value
+
+
+def _sticky_text(key: str) -> Callable[[DecentCoordinator], str | None]:
+    def _value(coordinator: DecentCoordinator) -> str | None:
+        return _text(coordinator.data.value(key))
+
+    return _value
+
+
+def _shot(
+    getter: Callable[[ShotSummary], Any],
+) -> Callable[[DecentCoordinator], Any]:
+    def _value(coordinator: DecentCoordinator) -> Any:
+        shot = coordinator.last_shot
+        return getter(shot) if shot else None
+
+    return _value
+
+
+def _state(coordinator: DecentCoordinator) -> str | None:
+    return STATE_MAP.get(coordinator.data.state)
+
+
+@dataclass(frozen=True, kw_only=True)
+class DecentSensorEntityDescription(SensorEntityDescription):
+    """Describes a DE1 sensor."""
+
+    value_fn: Callable[[DecentCoordinator], StateType | datetime]
+
+
+SENSORS: tuple[DecentSensorEntityDescription, ...] = (
+    # Machine
+    DecentSensorEntityDescription(
+        key="state",
+        translation_key="state",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(STATE_MAP.values()),
+        value_fn=_state,
+    ),
+    DecentSensorEntityDescription(
+        key="substate",
+        translation_key="substate",
+        value_fn=lambda c: _text(c.data.substate),
+    ),
+    DecentSensorEntityDescription(
+        key="head_temperature",
+        translation_key="head_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        value_fn=_idle_number("head_temperature"),
+    ),
+    DecentSensorEntityDescription(
+        key="mix_temperature",
+        translation_key="mix_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        value_fn=_idle_number("mix_temperature"),
+    ),
+    DecentSensorEntityDescription(
+        key="steam_temperature",
+        translation_key="steam_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=0,
+        value_fn=_idle_number("steam_heater_temperature", 0),
+    ),
+    DecentSensorEntityDescription(
+        key="water_level",
+        translation_key="water_level",
+        device_class=SensorDeviceClass.VOLUME_STORAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfVolume.MILLILITERS,
+        value_fn=_sticky_int("water_level_ml"),
+    ),
+    DecentSensorEntityDescription(
+        key="espresso_count",
+        translation_key="espresso_count",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_sticky_int("espresso_count"),
+    ),
+    DecentSensorEntityDescription(
+        key="steaming_count",
+        translation_key="steaming_count",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_sticky_int("steaming_count"),
+    ),
+    DecentSensorEntityDescription(
+        key="tablet_battery",
+        translation_key="tablet_battery",
+        device_class=SensorDeviceClass.BATTERY,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda c: _int(c.data.details.get("battery_percent")),
+    ),
+    # Beans loaded in the app (DYE)
+    DecentSensorEntityDescription(
+        key="bean_brand",
+        translation_key="bean_brand",
+        entity_registry_enabled_default=False,
+        value_fn=_sticky_text("bean_brand"),
+    ),
+    DecentSensorEntityDescription(
+        key="bean_type",
+        translation_key="bean_type",
+        entity_registry_enabled_default=False,
+        value_fn=_sticky_text("bean_type"),
+    ),
+    DecentSensorEntityDescription(
+        key="roast_level",
+        translation_key="roast_level",
+        entity_registry_enabled_default=False,
+        value_fn=_sticky_text("roast_level"),
+    ),
+    DecentSensorEntityDescription(
+        key="roast_date",
+        translation_key="roast_date",
+        entity_registry_enabled_default=False,
+        value_fn=_sticky_text("roast_date"),
+    ),
+    # Live values while pulling a shot
+    DecentSensorEntityDescription(
+        key="shot_elapsed",
+        translation_key="shot_elapsed",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_display_precision=0,
+        value_fn=_live("espresso_elapsed"),
+    ),
+    DecentSensorEntityDescription(
+        key="shot_pressure",
+        translation_key="shot_pressure",
+        device_class=SensorDeviceClass.PRESSURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfPressure.BAR,
+        suggested_display_precision=1,
+        value_fn=_live("espresso_pressure", 2),
+    ),
+    DecentSensorEntityDescription(
+        key="shot_flow",
+        translation_key="shot_flow",
+        device_class=SensorDeviceClass.VOLUME_FLOW_RATE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfVolumeFlowRate.MILLILITERS_PER_SECOND,
+        suggested_display_precision=1,
+        value_fn=_live("espresso_flow", 2),
+    ),
+    DecentSensorEntityDescription(
+        key="shot_weight",
+        translation_key="shot_weight",
+        device_class=SensorDeviceClass.WEIGHT,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfMass.GRAMS,
+        suggested_display_precision=1,
+        value_fn=_live("espresso_weight"),
+    ),
+    DecentSensorEntityDescription(
+        key="shot_flow_weight",
+        translation_key="shot_flow_weight",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement="g/s",
+        suggested_display_precision=1,
+        entity_registry_enabled_default=False,
+        value_fn=_live("espresso_flow_weight", 2),
+    ),
+    DecentSensorEntityDescription(
+        key="shot_basket_temperature",
+        translation_key="shot_basket_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        value_fn=_live("espresso_temperature_basket"),
+    ),
+    DecentSensorEntityDescription(
+        key="shot_mix_temperature",
+        translation_key="shot_mix_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        entity_registry_enabled_default=False,
+        value_fn=_live("espresso_temperature_mix"),
+    ),
+    # Last shot
+    DecentSensorEntityDescription(
+        key="last_shot_time",
+        translation_key="last_shot_time",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=_shot(lambda s: s.time),
+    ),
+    DecentSensorEntityDescription(
+        key="last_shot_profile",
+        translation_key="last_shot_profile",
+        value_fn=_shot(lambda s: s.profile),
+    ),
+    DecentSensorEntityDescription(
+        key="last_shot_weight",
+        translation_key="last_shot_weight",
+        device_class=SensorDeviceClass.WEIGHT,
+        native_unit_of_measurement=UnitOfMass.GRAMS,
+        suggested_display_precision=1,
+        value_fn=_shot(lambda s: s.drink_weight),
+    ),
+    DecentSensorEntityDescription(
+        key="last_shot_dose",
+        translation_key="last_shot_dose",
+        device_class=SensorDeviceClass.WEIGHT,
+        native_unit_of_measurement=UnitOfMass.GRAMS,
+        suggested_display_precision=1,
+        value_fn=_shot(lambda s: s.dose),
+    ),
+    DecentSensorEntityDescription(
+        key="last_shot_ratio",
+        translation_key="last_shot_ratio",
+        suggested_display_precision=1,
+        value_fn=_shot(lambda s: s.ratio),
+    ),
+    DecentSensorEntityDescription(
+        key="last_shot_duration",
+        translation_key="last_shot_duration",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_display_precision=0,
+        value_fn=_shot(lambda s: s.duration),
+    ),
+    DecentSensorEntityDescription(
+        key="last_shot_peak_pressure",
+        translation_key="last_shot_peak_pressure",
+        device_class=SensorDeviceClass.PRESSURE,
+        native_unit_of_measurement=UnitOfPressure.BAR,
+        suggested_display_precision=1,
+        value_fn=_shot(lambda s: s.peak_pressure),
+    ),
+    DecentSensorEntityDescription(
+        key="last_shot_enjoyment",
+        translation_key="last_shot_enjoyment",
+        value_fn=_shot(lambda s: s.enjoyment),
+    ),
+    DecentSensorEntityDescription(
+        key="last_shot_tds",
+        translation_key="last_shot_tds",
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=2,
+        entity_registry_enabled_default=False,
+        value_fn=_shot(lambda s: s.tds),
+    ),
+    DecentSensorEntityDescription(
+        key="last_shot_ey",
+        translation_key="last_shot_ey",
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        entity_registry_enabled_default=False,
+        value_fn=_shot(lambda s: s.ey),
+    ),
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: DecentConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Set up DE1 sensors."""
+    coordinator = entry.runtime_data
+    async_add_entities(DecentSensor(coordinator, description) for description in SENSORS)
+
+
+class DecentSensor(DecentEntity, SensorEntity):
+    """A DE1 sensor."""
+
+    entity_description: DecentSensorEntityDescription
+
+    def __init__(
+        self,
+        coordinator: DecentCoordinator,
+        description: DecentSensorEntityDescription,
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> StateType | datetime:
+        """Return the sensor value."""
+        return self.entity_description.value_fn(self.coordinator)

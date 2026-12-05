@@ -205,13 +205,15 @@ async def test_coffee_units_with_us_system(
     state = hass.states.get("sensor.decent_de1_last_shot_peak_pressure")
     assert state.attributes["unit_of_measurement"] == "bar"
     assert state.state == "9.12"
-    assert hass.states.get("sensor.decent_de1_shot_flow").attributes["unit_of_measurement"] == "mL/s"
-    assert hass.states.get("sensor.decent_de1_water_level").attributes["unit_of_measurement"] == "mL"
+    assert (
+        hass.states.get("sensor.decent_de1_shot_flow").attributes["unit_of_measurement"] == "mL/s"
+    )
+    assert (
+        hass.states.get("sensor.decent_de1_water_level").attributes["unit_of_measurement"] == "mL"
+    )
 
 
-async def test_disabled_by_default(
-    hass: HomeAssistant, setup_integration: MockConfigEntry
-) -> None:
+async def test_disabled_by_default(hass: HomeAssistant, setup_integration: MockConfigEntry) -> None:
     """Rarely used sensors start disabled."""
     registry = er.async_get(hass)
     for entity_id in (
@@ -222,3 +224,61 @@ async def test_disabled_by_default(
         entry = registry.async_get(entity_id)
         assert entry is not None, entity_id
         assert entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+
+
+async def test_power_switch_holds_requested_state(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    tablet: FakeTablet,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The switch doesn't flip back while the machine is still waking up."""
+
+    async def slow_set_active(active: bool) -> None:
+        tablet.calls.append(("set_active", active))  # state changes later
+
+    tablet.set_active = slow_set_active
+    coordinator = setup_integration.runtime_data
+
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": "switch.decent_de1_power"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.decent_de1_state").state == "sleep"
+    assert hass.states.get("switch.decent_de1_power").state == STATE_ON
+    assert coordinator.update_interval == timedelta(seconds=2)
+
+    # Still asleep at the next poll: the switch stays on.
+    await _tick(hass, freezer, 2)
+    assert hass.states.get("switch.decent_de1_power").state == STATE_ON
+
+    # Awake: confirmed, and polling goes back to the idle interval.
+    tablet.details = dict(IDLE_DETAILS)
+    await _tick(hass, freezer, 2)
+    assert hass.states.get("switch.decent_de1_power").state == STATE_ON
+    assert coordinator.power_target is None
+    assert coordinator.update_interval == timedelta(seconds=15)
+
+
+async def test_power_switch_gives_up_after_timeout(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    tablet: FakeTablet,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """If the machine never wakes, the switch shows its real state again."""
+
+    async def ignored_set_active(active: bool) -> None:
+        tablet.calls.append(("set_active", active))
+
+    tablet.set_active = ignored_set_active
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": "switch.decent_de1_power"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.decent_de1_power").state == STATE_ON
+
+    for _ in range(16):
+        await _tick(hass, freezer, 2)
+    assert hass.states.get("switch.decent_de1_power").state == STATE_OFF
+    assert setup_integration.runtime_data.update_interval == timedelta(seconds=60)

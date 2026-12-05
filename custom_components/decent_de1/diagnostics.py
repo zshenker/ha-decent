@@ -27,9 +27,7 @@ async def async_get_config_entry_diagnostics(
         "entry": async_redact_data(dict(entry.data), TO_REDACT),
         "options": dict(entry.options),
         "update_interval": (
-            coordinator.update_interval.total_seconds()
-            if coordinator.update_interval
-            else None
+            coordinator.update_interval.total_seconds() if coordinator.update_interval else None
         ),
         "state": data.state if data else None,
         "details": async_redact_data(data.details, TO_REDACT) if data else None,

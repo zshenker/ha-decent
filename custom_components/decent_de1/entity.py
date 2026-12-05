@@ -27,9 +27,7 @@ class DecentEntity(CoordinatorEntity[DecentCoordinator]):
             name=DEFAULT_NAME,
             sw_version=machine.app_version,
             hw_version=(
-                f"Firmware {machine.firmware_version}"
-                if machine.firmware_version
-                else None
+                f"Firmware {machine.firmware_version}" if machine.firmware_version else None
             ),
             configuration_url=coordinator.client.base_url,
         )

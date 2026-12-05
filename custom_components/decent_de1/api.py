@@ -94,9 +94,7 @@ class DecentClient:
                     text = await resp.text(errors="replace")
                     status = resp.status
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
-            raise DecentConnectionError(
-                f"Error talking to {self.base_url}: {err!r}"
-            ) from err
+            raise DecentConnectionError(f"Error talking to {self.base_url}: {err!r}") from err
         if status in (401, 403):
             raise DecentAuthError("The tablet rejected the authentication key")
         if status >= 400:
@@ -175,20 +173,14 @@ class DecentClient:
         result = await self._json("GET", "/api/shot/", timeout=LONG_TIMEOUT)
         if not isinstance(result, list):
             raise DecentApiError("Unexpected /api/shot/ payload")
-        ids = {
-            str(name).removesuffix(".shot")
-            for name in result
-            if str(name).endswith(".shot")
-        }
+        ids = {str(name).removesuffix(".shot") for name in result if str(name).endswith(".shot")}
         return sorted(i for i in ids if SHOT_ID_RE.match(i))
 
     async def get_shot(self, shot_id: str) -> dict[str, Any]:
         """GET /api/v2/shot/{id}: one shot as JSON (metadata and curves)."""
         if not SHOT_ID_RE.match(shot_id):
             raise ValueError(f"Invalid shot ID: {shot_id!r}")
-        result = await self._json(
-            "GET", f"/api/v2/shot/{shot_id}", timeout=LONG_TIMEOUT
-        )
+        result = await self._json("GET", f"/api/v2/shot/{shot_id}", timeout=LONG_TIMEOUT)
         if not isinstance(result, dict):
             raise DecentApiError("Unexpected shot payload")
         return result
@@ -197,9 +189,7 @@ class DecentClient:
         """GET /api/shot/{id}.shot: one shot in the app's Tcl format."""
         if not SHOT_ID_RE.match(shot_id):
             raise ValueError(f"Invalid shot ID: {shot_id!r}")
-        return await self._request(
-            "GET", f"/api/shot/{shot_id}.shot", timeout=LONG_TIMEOUT
-        )
+        return await self._request("GET", f"/api/shot/{shot_id}.shot", timeout=LONG_TIMEOUT)
 
     async def list_shots_sdb(self) -> list[dict[str, Any]]:
         """GET /api/v2/shots: shot metadata from the SDB extension's database.

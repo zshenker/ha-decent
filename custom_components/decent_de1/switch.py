@@ -37,8 +37,9 @@ class DecentPowerSwitch(DecentEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool:
-        """Return True while the machine is awake."""
-        return self.coordinator.data.is_awake
+        """Return True while the machine is awake, or asked to wake."""
+        target = self.coordinator.power_target
+        return self.coordinator.data.is_awake if target is None else target
 
     async def _set(self, active: bool) -> None:
         try:

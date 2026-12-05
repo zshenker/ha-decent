@@ -107,7 +107,10 @@ async def test_oauth_flow(
 
     state = config_entry_oauth2_flow._encode_jwt(
         hass,
-        {"flow_id": result["flow_id"], "redirect_uri": "https://example.com/auth/external/callback"},
+        {
+            "flow_id": result["flow_id"],
+            "redirect_uri": "https://example.com/auth/external/callback",
+        },
     )
     client = await hass_client_no_auth()
     resp = await client.get(f"/auth/external/callback?code=abcd&state={state}")
@@ -115,7 +118,12 @@ async def test_oauth_flow(
 
     aioclient_mock.post(
         VISUALIZER_TOKEN_URL,
-        json={"access_token": "a", "refresh_token": "r", "token_type": "Bearer", "expires_in": 604800},
+        json={
+            "access_token": "a",
+            "refresh_token": "r",
+            "token_type": "Bearer",
+            "expires_in": 604800,
+        },
     )
     aioclient_mock.get(f"{VISUALIZER_API}/me", json={"id": "u-1", "name": "Zac"})
     result = await hass.config_entries.flow.async_configure(result["flow_id"])
@@ -153,7 +161,12 @@ async def test_links_shots(
     aioclient_mock.get(
         f"{VISUALIZER_API}/shots",
         params={"start_date": "2026-12-04", "items": 100},
-        json={"data": [{"id": "old-id", "clock": SHOT_CLOCK - 3600}, {"id": "v-1", "clock": SHOT_CLOCK + 1}]},
+        json={
+            "data": [
+                {"id": "old-id", "clock": SHOT_CLOCK - 3600},
+                {"id": "v-1", "clock": SHOT_CLOCK + 1},
+            ]
+        },
     )
     password_entry.add_to_hass(hass)
     config_entry.add_to_hass(hass)
@@ -173,10 +186,14 @@ async def test_links_shots(
         hass.states.get("sensor.decent_de1_last_shot_on_visualizer").state
         == "https://visualizer.coffee/shots/v-1"
     )
+    # The startup shot is linked quietly: no event for an old shot.
+    assert hass.states.get("event.decent_de1_shot").state == "unknown"
 
     # A new shot: not uploaded yet at 1 minute, found at 5 minutes.
     day = "2026-12-05"
-    aioclient_mock.get(f"{VISUALIZER_API}/shots", params={"start_date": day, "items": 100}, json={"data": []})
+    aioclient_mock.get(
+        f"{VISUALIZER_API}/shots", params={"start_date": day, "items": 100}, json={"data": []}
+    )
     # Brew, then go idle: the integration looks for the new shot file.
     tablet.details = dict(ESPRESSO_DETAILS)
     freezer.tick(timedelta(seconds=61))
@@ -260,3 +277,35 @@ async def test_password_reauth(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert password_entry.data[CONF_PASSWORD] == "new"
+
+
+async def test_visualizer_added_later_links_without_reload(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,  # before setup, so HA's web session is mocked
+    setup_integration: MockConfigEntry,
+    password_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Signing in to Visualizer after the DE1 is set up links its current shot."""
+    aioclient_mock.get(f"{VISUALIZER_API}/me", json={"id": "u-1", "name": "Zac"})
+    aioclient_mock.get(
+        f"{VISUALIZER_API}/shots",
+        params={"start_date": "2026-12-04", "items": 100},
+        json={"data": [{"id": "v-1", "clock": SHOT_CLOCK}]},
+    )
+    # The DE1's own startup lookup finds no Visualizer account.
+    freezer.tick(timedelta(seconds=31))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.decent_de1_last_shot_on_visualizer").state == "unknown"
+
+    password_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(password_entry.entry_id)
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert (
+        hass.states.get("sensor.decent_de1_last_shot_on_visualizer").state
+        == "https://visualizer.coffee/shots/v-1"
+    )
+    assert hass.states.get("event.decent_de1_shot").state == "unknown"

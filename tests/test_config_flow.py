@@ -112,9 +112,7 @@ async def test_reauth(
     assert setup_integration.data[CONF_AUTH_KEY] == "right"
 
 
-async def test_options(
-    hass: HomeAssistant, setup_integration: MockConfigEntry
-) -> None:
+async def test_options(hass: HomeAssistant, setup_integration: MockConfigEntry) -> None:
     """Polling intervals can be changed."""
     result = await hass.config_entries.options.async_init(setup_integration.entry_id)
     result = await hass.config_entries.options.async_configure(

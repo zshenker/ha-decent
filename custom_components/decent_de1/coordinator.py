@@ -30,6 +30,7 @@ from .const import (
     IDLE_STATES,
     LIVE_KEYS,
     LOGGER,
+    POWER_CONFIRM_TIMEOUT,
     PROFILE_REFRESH_INTERVAL,
     SHOT_CHECK_INTERVAL,
     SHOT_SETTLE_WINDOW,
@@ -108,9 +109,7 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
 
     config_entry: DecentConfigEntry
 
-    def __init__(
-        self, hass: HomeAssistant, entry: DecentConfigEntry, client: DecentClient
-    ) -> None:
+    def __init__(self, hass: HomeAssistant, entry: DecentConfigEntry, client: DecentClient) -> None:
         """Initialize the coordinator."""
         super().__init__(
             hass,
@@ -135,6 +134,8 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         self._shot_watch_until = 0.0
         self._last_profile_check = 0.0
         self._prev_state: str | None = None
+        self._power_target: bool | None = None
+        self._power_target_until = 0.0
         self._shot_listeners: list[Callable[[str, ShotSummary], None]] = []
         self._lock = asyncio.Lock()
         self._link_unsub: Callable[[], None] | None = None
@@ -225,6 +226,12 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             live = {key: last_number(details.get(key)) for key in LIVE_KEYS}
 
         self.update_interval = self._interval_for(state)
+        if self._power_target is not None:
+            if (state not in SLEEP_STATES) == self._power_target or now > self._power_target_until:
+                self._power_target = None
+            else:
+                # Waiting for the machine to wake or sleep: check again soon.
+                self.update_interval = timedelta(seconds=ACTIVE_INTERVAL)
         return DecentData(
             state=state,
             substate=details.get("substate"),
@@ -263,8 +270,12 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         self._seed_from_shot(summary)
         if not first_check:
             self._notify(EVENT_SHOT_COMPLETED, summary)
-        # Startup: one quick look. New shot: wait for the tablet's upload.
-        self._schedule_link(summary, (30,) if first_check else VISUALIZER_LINK_DELAYS)
+        # Startup: one quick, quiet look (no event for an old shot).
+        # New shot: wait for the tablet's upload, then fire an event.
+        if first_check:
+            self._schedule_link(summary, (30,), notify=False)
+        else:
+            self._schedule_link(summary, VISUALIZER_LINK_DELAYS, notify=True)
 
     def _notify(self, event_type: str, summary: ShotSummary) -> None:
         for listener in list(self._shot_listeners):
@@ -279,7 +290,15 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             self._link_unsub = None
 
     @callback
-    def _schedule_link(self, summary: ShotSummary, delays: tuple[int, ...]) -> None:
+    def async_visualizer_added(self) -> None:
+        """A Visualizer account was signed in: link the current shot quietly."""
+        if self.last_shot and not self.last_shot.visualizer_url:
+            self._schedule_link(self.last_shot, (1,), notify=False)
+
+    @callback
+    def _schedule_link(
+        self, summary: ShotSummary, delays: tuple[int, ...], *, notify: bool
+    ) -> None:
         """Look for the shot on Visualizer after each delay until found."""
         self._cancel_link()
         if not delays or summary.time is None:
@@ -290,13 +309,15 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             self._link_unsub = None
             self.config_entry.async_create_background_task(
                 self.hass,
-                self._async_try_link(summary, delays[1:]),
+                self._async_try_link(summary, delays[1:], notify),
                 f"{DOMAIN} visualizer link {summary.shot_id}",
             )
 
         self._link_unsub = async_call_later(self.hass, delays[0], _run)
 
-    async def _async_try_link(self, summary: ShotSummary, remaining: tuple[int, ...]) -> None:
+    async def _async_try_link(
+        self, summary: ShotSummary, remaining: tuple[int, ...], notify: bool
+    ) -> None:
         if self.last_shot is not summary or summary.time is None:
             return
         client = loaded_visualizer(self.hass)
@@ -308,10 +329,11 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             LOGGER.debug("Visualizer lookup for %s failed: %s", summary.shot_id, err)
             shot_id = None
         if shot_id is None:
-            self._schedule_link(summary, remaining)
+            self._schedule_link(summary, remaining, notify=notify)
             return
         summary.visualizer_url = client.shot_url(shot_id)
-        self._notify(EVENT_VISUALIZER_LINKED, summary)
+        if notify:
+            self._notify(EVENT_VISUALIZER_LINKED, summary)
         self.async_update_listeners()
 
     def _seed_from_shot(self, summary: ShotSummary) -> None:
@@ -329,9 +351,7 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
 
     def _update_device(self) -> None:
         registry = dr.async_get(self.hass)
-        for device in dr.async_entries_for_config_entry(
-            registry, self.config_entry.entry_id
-        ):
+        for device in dr.async_entries_for_config_entry(registry, self.config_entry.entry_id):
             registry.async_update_device(
                 device.id,
                 sw_version=self.machine.app_version,
@@ -423,4 +443,14 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
     async def async_set_active(self, active: bool) -> None:
         """Wake the machine or put it to sleep."""
         await self.client.set_active(active)
+        # The machine takes a few seconds to change state. Show the requested
+        # state now, rather than the old one from the next poll.
+        self._power_target = active
+        self._power_target_until = time.monotonic() + POWER_CONFIRM_TIMEOUT
+        self.async_update_listeners()
         await self.async_request_refresh()
+
+    @property
+    def power_target(self) -> bool | None:
+        """The requested power state, until the machine reports it."""
+        return self._power_target

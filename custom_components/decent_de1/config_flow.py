@@ -54,9 +54,9 @@ def _connection_schema(defaults: Mapping[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(CONF_HOST, default=defaults.get(CONF_HOST, "")): str,
-            vol.Required(
-                CONF_PORT, default=defaults.get(CONF_PORT, DEFAULT_PORT)
-            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+            vol.Required(CONF_PORT, default=defaults.get(CONF_PORT, DEFAULT_PORT)): vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=65535)
+            ),
             vol.Optional(
                 CONF_AUTH_KEY,
                 description={"suggested_value": defaults.get(CONF_AUTH_KEY)},
@@ -65,9 +65,7 @@ def _connection_schema(defaults: Mapping[str, Any]) -> vol.Schema:
     )
 
 
-class DecentConfigFlow(
-    config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=DOMAIN
-):
+class DecentConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=DOMAIN):
     """Set up a DE1 (Advanced REST API plugin) or a Visualizer.coffee account."""
 
     VERSION = 1
@@ -103,9 +101,7 @@ class DecentConfigFlow(
             return "unknown"
         return None
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Choose what to add: a DE1, or a Visualizer.coffee account."""
         return self.async_show_menu(step_id="user", menu_options=["de1", "visualizer"])
 
@@ -210,9 +206,7 @@ class DecentConfigFlow(
             return self.async_abort(reason="oauth_failed")
         return await self._visualizer_finish(me, {**data, CONF_AUTH_METHOD: AUTH_METHOD_OAUTH})
 
-    async def async_step_de1(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_de1(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Ask for the tablet's address."""
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -240,9 +234,7 @@ class DecentConfigFlow(
         if user_input is not None:
             user_input[CONF_HOST] = user_input[CONF_HOST].strip()
             if not (error := await self._validate(user_input)):
-                return self.async_update_reload_and_abort(
-                    entry, data_updates=user_input
-                )
+                return self.async_update_reload_and_abort(entry, data_updates=user_input)
             errors["base"] = error
         return self.async_show_form(
             step_id="reconfigure",
@@ -250,9 +242,7 @@ class DecentConfigFlow(
             errors=errors,
         )
 
-    async def async_step_reauth(
-        self, entry_data: Mapping[str, Any]
-    ) -> ConfigFlowResult:
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         """The tablet rejected the key, or the Visualizer sign-in expired."""
         if entry_data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_VISUALIZER:
             if entry_data.get(CONF_AUTH_METHOD) == AUTH_METHOD_PASSWORD:
@@ -336,9 +326,7 @@ class DecentConfigFlow(
 class DecentOptionsFlow(OptionsFlow):
     """Polling intervals."""
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manage the options."""
         if user_input is not None:
             return self.async_create_entry(data=user_input)
@@ -352,7 +340,10 @@ class DecentOptionsFlow(OptionsFlow):
                         default=options.get(CONF_SLEEP_INTERVAL, DEFAULT_SLEEP_INTERVAL),
                     ): selector.NumberSelector(
                         selector.NumberSelectorConfig(
-                            min=10, max=600, step=5, unit_of_measurement="s",
+                            min=10,
+                            max=600,
+                            step=5,
+                            unit_of_measurement="s",
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
@@ -361,7 +352,10 @@ class DecentOptionsFlow(OptionsFlow):
                         default=options.get(CONF_IDLE_INTERVAL, DEFAULT_IDLE_INTERVAL),
                     ): selector.NumberSelector(
                         selector.NumberSelectorConfig(
-                            min=5, max=300, step=5, unit_of_measurement="s",
+                            min=5,
+                            max=300,
+                            step=5,
+                            unit_of_measurement="s",
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),

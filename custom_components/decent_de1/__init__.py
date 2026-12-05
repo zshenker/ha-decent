@@ -75,14 +75,12 @@ async def _async_setup_visualizer(hass: HomeAssistant, entry: ConfigEntry) -> bo
             async_get_clientsession(hass),
             basic_auth(entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]),
         )
-        return await _async_check_visualizer(entry, client)
+        return await _async_check_visualizer(hass, entry, client)
 
     async_register_visualizer(hass)
     try:
-        implementation = (
-            await config_entry_oauth2_flow.async_get_config_entry_implementation(
-                hass, entry
-            )
+        implementation = await config_entry_oauth2_flow.async_get_config_entry_implementation(
+            hass, entry
         )
     except ValueError as err:
         raise ConfigEntryNotReady("Visualizer sign-in is not available") from err
@@ -93,11 +91,13 @@ async def _async_setup_visualizer(hass: HomeAssistant, entry: ConfigEntry) -> bo
         return f"Bearer {session.token['access_token']}"
 
     return await _async_check_visualizer(
-        entry, VisualizerClient(async_get_clientsession(hass), _bearer)
+        hass, entry, VisualizerClient(async_get_clientsession(hass), _bearer)
     )
 
 
-async def _async_check_visualizer(entry: ConfigEntry, client: VisualizerClient) -> bool:
+async def _async_check_visualizer(
+    hass: HomeAssistant, entry: ConfigEntry, client: VisualizerClient
+) -> bool:
     """Check the sign-in works, then keep the client."""
     try:
         await client.me()
@@ -106,6 +106,10 @@ async def _async_check_visualizer(entry: ConfigEntry, client: VisualizerClient) 
     except VisualizerError as err:
         raise ConfigEntryNotReady(str(err)) from err
     entry.runtime_data = client
+    # DE1s already running link their current shot now, not at their next restart.
+    for other in hass.config_entries.async_loaded_entries(DOMAIN):
+        if isinstance(getattr(other, "runtime_data", None), DecentCoordinator):
+            other.runtime_data.async_visualizer_added()
     return True
 
 

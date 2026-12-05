@@ -76,10 +76,21 @@ async def test_list_shots(
     with pytest.raises(HomeAssistantError, match="SDB"):
         await _call(hass, "list_shots", {"include_metadata": True})
     tablet.sdb = [
-        {"clock": 1796313281, "filename": "20261203T235441", "drink_weight": "36.0",
-         "grinder_dose_weight": "18", "profile_title": "Default", "espresso_enjoyment": ""},
-        {"clock": 1796398167, "filename": "20261204T232927", "drink_weight": "295.8",
-         "grinder_dose_weight": "", "profile_title": "Filter3"},
+        {
+            "clock": 1796313281,
+            "filename": "20261203T235441",
+            "drink_weight": "36.0",
+            "grinder_dose_weight": "18",
+            "profile_title": "Default",
+            "espresso_enjoyment": "",
+        },
+        {
+            "clock": 1796398167,
+            "filename": "20261204T232927",
+            "drink_weight": "295.8",
+            "grinder_dose_weight": "",
+            "profile_title": "Filter3",
+        },
     ]
     result = await _call(hass, "list_shots", {"include_metadata": True})
     first, second = result["shots"]
@@ -116,7 +127,11 @@ async def test_unknown_entry(hass: HomeAssistant, setup_integration: MockConfigE
     """An unknown entry ID is a validation error."""
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(
-            DOMAIN, "list_profiles", {"config_entry_id": "nope"}, blocking=True, return_response=True
+            DOMAIN,
+            "list_profiles",
+            {"config_entry_id": "nope"},
+            blocking=True,
+            return_response=True,
         )
 
 

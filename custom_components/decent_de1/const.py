@@ -19,6 +19,9 @@ DEFAULT_PORT: Final = 8888
 DEFAULT_SLEEP_INTERVAL: Final = 60  # seconds, machine asleep
 DEFAULT_IDLE_INTERVAL: Final = 15  # seconds, machine awake and idle
 ACTIVE_INTERVAL: Final = 2  # seconds, brewing / steaming / water / flush
+# After a wake or sleep command, the switch shows the requested state until the
+# machine reports it, or this many seconds pass.
+POWER_CONFIRM_TIMEOUT: Final = 30  # seconds
 
 # How long after a shot ends to keep looking for the new shot file (the app
 # saves it a few seconds after the pour, once the scale settles).

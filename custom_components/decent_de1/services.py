@@ -58,9 +58,7 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_UPLOAD_PROFILE: vol.Schema(
         {
             **_ENTRY,
-            vol.Required(ATTR_FILENAME): vol.All(
-                cv.string, vol.Match(UPLOAD_NAME_RE.pattern)
-            ),
+            vol.Required(ATTR_FILENAME): vol.All(cv.string, vol.Match(UPLOAD_NAME_RE.pattern)),
             vol.Required(ATTR_CONTENT): cv.string,
             vol.Optional(ATTR_SELECT, default=False): cv.boolean,
         }
@@ -81,9 +79,7 @@ SCHEMAS: dict[str, vol.Schema] = {
             vol.Optional(ATTR_INCLUDE_CURVES, default=False): cv.boolean,
         }
     ),
-    SERVICE_PLAN_NEXT_SHOT: vol.Schema(
-        {**_ENTRY, vol.Required(ATTR_SHOT_ID): _SHOT_ID}
-    ),
+    SERVICE_PLAN_NEXT_SHOT: vol.Schema({**_ENTRY, vol.Required(ATTR_SHOT_ID): _SHOT_ID}),
 }
 
 
@@ -105,10 +101,14 @@ def _coordinator(hass: HomeAssistant, call: ServiceCall) -> DecentCoordinator:
     return entry.runtime_data
 
 
-type _Handler = Callable[[HomeAssistant, DecentCoordinator, ServiceCall], Awaitable[ServiceResponse]]
+type _Handler = Callable[
+    [HomeAssistant, DecentCoordinator, ServiceCall], Awaitable[ServiceResponse]
+]
 
 
-def _wrap(hass: HomeAssistant, handler: _Handler) -> Callable[[ServiceCall], Awaitable[ServiceResponse]]:
+def _wrap(
+    hass: HomeAssistant, handler: _Handler
+) -> Callable[[ServiceCall], Awaitable[ServiceResponse]]:
     @wraps(handler)
     async def _call(call: ServiceCall) -> ServiceResponse:
         coordinator = _coordinator(hass, call)
@@ -138,9 +138,7 @@ async def _list_profiles(
                 "beverage_type": info.beverage_type,
                 "active": info.filename == current,
             }
-            for info in sorted(
-                coordinator.profiles.values(), key=lambda i: i.title.casefold()
-            )
+            for info in sorted(coordinator.profiles.values(), key=lambda i: i.title.casefold())
         ]
     }
 

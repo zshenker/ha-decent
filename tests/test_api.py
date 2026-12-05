@@ -105,7 +105,9 @@ def test_parse_profile() -> None:
     assert parse_profile("a.tcl", "profile_title Back\\ slash\n").title == "Back slash"
     assert parse_profile("my_file.tcl", "nothing\n").title == "my file"
     assert parse_profile("a.tcl", "profile_title X\nprofile_hidden 1\n").hidden
-    assert parse_profile("a.tcl", "profile_title X\nprofile_hide 1\nprofile_hide 0\n").hidden is False
+    assert (
+        parse_profile("a.tcl", "profile_title X\nprofile_hide 1\nprofile_hide 0\n").hidden is False
+    )
     two = "profile_title Filter3\nbeverage_type filter\nprofile_title {D-Flow / default}\nbeverage_type espresso\n"
     assert parse_profile("a.tcl", two).title == "D-Flow / default"
     assert parse_profile("a.tcl", two).beverage_type == "espresso"

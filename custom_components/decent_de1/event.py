@@ -36,9 +36,7 @@ class DecentShotEvent(DecentEntity, EventEntity):
     async def async_added_to_hass(self) -> None:
         """Listen for new shots."""
         await super().async_added_to_hass()
-        self.async_on_remove(
-            self.coordinator.async_add_shot_listener(self._handle_shot)
-        )
+        self.async_on_remove(self.coordinator.async_add_shot_listener(self._handle_shot))
 
     @callback
     def _handle_shot(self, event_type: str, shot: ShotSummary) -> None:

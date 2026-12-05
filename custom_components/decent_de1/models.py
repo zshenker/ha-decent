@@ -181,9 +181,7 @@ def parse_shot(shot_id: str, data: dict[str, Any]) -> ShotSummary:
     settings = (app.get("data") or {}).get("settings") or {}
 
     clock = _float(data.get("timestamp") or data.get("clock"))
-    when = (
-        datetime.fromtimestamp(clock, UTC) if clock else shot_time_from_id(shot_id)
-    )
+    when = datetime.fromtimestamp(clock, UTC) if clock else shot_time_from_id(shot_id)
 
     dose = _positive(meta.get("in"))
     drink = _positive(meta.get("out"))

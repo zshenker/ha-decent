@@ -99,7 +99,7 @@
       "user_rejected_authorize": "Sign-in was cancelled."
     },
     "create_entry": {
-      "default": "Signed in to Visualizer."
+      "default": "Setup complete."
     }
   },
   "options": {

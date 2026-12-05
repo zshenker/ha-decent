@@ -192,6 +192,23 @@ async def test_unload(hass: HomeAssistant, setup_integration: MockConfigEntry) -
     assert setup_integration.state is ConfigEntryState.NOT_LOADED
 
 
+async def test_coffee_units_with_us_system(
+    hass: HomeAssistant, config_entry: MockConfigEntry, tablet: FakeTablet
+) -> None:
+    """Pressure, flow and water stay in bar, mL/s and mL on a US-unit system."""
+    from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get("sensor.decent_de1_last_shot_peak_pressure")
+    assert state.attributes["unit_of_measurement"] == "bar"
+    assert state.state == "9.12"
+    assert hass.states.get("sensor.decent_de1_shot_flow").attributes["unit_of_measurement"] == "mL/s"
+    assert hass.states.get("sensor.decent_de1_water_level").attributes["unit_of_measurement"] == "mL"
+
+
 async def test_disabled_by_default(
     hass: HomeAssistant, setup_integration: MockConfigEntry
 ) -> None:

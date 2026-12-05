@@ -40,12 +40,13 @@ These DE1 app extensions are optional:
 | **Power** switch | On wakes the machine. Off puts it to sleep. |
 | **State**, **Substate** | Sleep, idle, espresso, steam, hot water, flush, descaling, and so on. |
 | **Group head**, **mix** and **steam heater temperature** | Only reported while the machine is awake and idle, otherwise unknown. |
-| **Water level**, **espresso count**, **steaming count** | The last value is kept while the machine sleeps. |
+| **Water level**, **espresso count**, **steaming count** | From the DE1 app. The last value is kept while the machine sleeps. The app's espresso count includes cleaning runs. |
+| **Brews** | Shots that aren't cleaning or calibration runs (espresso, filter, tea, and so on), counted by the integration from each new shot file. Starts at 0; use the **Set brew count** action to include earlier shots. |
 | **Tablet battery**, **Tablet charging** | The DE1 app turns the tablet charger on and off to protect its battery. |
 | **Profile** select | The profiles the DE1 app shows (hidden ones are left out), by title. |
 | **Shot pressure**, **flow**, **weight**, **time**, **basket temperature** | Live, only while a shot is pulling. |
 | **Last shot** (time), **profile**, **weight**, **dose**, **ratio**, **duration**, **peak pressure**, **enjoyment** | From the newest shot file. TDS and extraction yield are available but disabled by default. |
-| **Last shot on Visualizer** | The shot's Visualizer.coffee link, once it's been uploaded and found. |
+| **Last shot on Visualizer** | A short ID for the shot's Visualizer.coffee page, once it's been uploaded and found. The full link is in its **Link** attribute. |
 | **Shot** event | `shot_completed` when a new shot is saved, and `visualizer_linked` when its Visualizer link is found. The shot's numbers are in the event's attributes. |
 | **Refresh profiles** button | Re-reads every profile's title from the tablet. |
 | Bean roaster, bean, roast level, roast date | From DYE. Disabled by default. |
@@ -62,6 +63,7 @@ Cleaning and calibration runs are saved as shots too. The event's `beverage_type
 | `decent_de1.list_shots` | Lists recent shot IDs. With details, it returns each shot's beans, grinder, weights and notes. This needs SDB, and SDB returns at most the newest 500 shots. |
 | `decent_de1.get_shot` | Returns one shot's summary and, optionally, its full data with pressure, flow, weight and temperature curves. |
 | `decent_de1.plan_next_shot` | Copies a past shot's beans, grinder and dose into the next shot. Needs DYE. |
+| `decent_de1.set_brew_count` | Sets the **Brews** total as of a shot (default: the newest). Newer shots are counted on top. |
 
 ### Example: wake the machine on weekday mornings
 

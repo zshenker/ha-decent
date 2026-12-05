@@ -30,6 +30,7 @@ from .const import (
     IDLE_STATES,
     LIVE_KEYS,
     LOGGER,
+    MAX_BREW_FETCH,
     POWER_CONFIRM_TIMEOUT,
     PROFILE_REFRESH_INTERVAL,
     SHOT_CHECK_INTERVAL,
@@ -44,6 +45,7 @@ from .models import (
     ProfileInfo,
     ShotSummary,
     filename_from_title,
+    is_brew,
     last_number,
     parse_profile,
     parse_shot,
@@ -129,6 +131,10 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
         self._title_cache: dict[str, dict[str, Any]] = {}
+        # Brews (shots that aren't cleaning or calibration runs), counted up
+        # to and including the shot ID in _brews_through.
+        self.brew_count: int | None = None
+        self._brews_through: str | None = None
         self._shots_checked = False
         self._last_shot_check = 0.0
         self._shot_watch_until = 0.0
@@ -181,6 +187,18 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         """Load the cached profile titles."""
         stored = await self._store.async_load() or {}
         self._title_cache = stored.get("profiles", {})
+        brews = stored.get("brews") or {}
+        if isinstance(brews.get("count"), int) and brews.get("through"):
+            self.brew_count = brews["count"]
+            self._brews_through = str(brews["through"])
+
+    async def _async_save_store(self) -> None:
+        await self._store.async_save(
+            {
+                "profiles": self._title_cache,
+                "brews": {"count": self.brew_count, "through": self._brews_through},
+            }
+        )
 
     async def _async_update_data(self) -> DecentData:
         """Poll the machine, and refresh shots and profiles when due."""
@@ -254,16 +272,14 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             return
         newest = shot_ids[-1]
         if self.last_shot and self.last_shot.shot_id == newest:
+            await self._count_brews(shot_ids)
             return
         try:
-            summary = parse_shot(newest, await self.client.get_shot(newest))
-        except DecentApiError as err:
-            # Older shots may only exist in the legacy format.
-            LOGGER.debug("No v2 data for shot %s: %s", newest, err)
-            summary = ShotSummary(shot_id=newest)
+            summary = await self._fetch_summary(newest)
         except DecentError as err:
             LOGGER.debug("Could not fetch shot %s: %s", newest, err)
             return
+        await self._count_brews(shot_ids, summary)
 
         self.last_shot = summary
         self._shot_watch_until = 0.0
@@ -276,6 +292,65 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             self._schedule_link(summary, (30,), notify=False)
         else:
             self._schedule_link(summary, VISUALIZER_LINK_DELAYS, notify=True)
+
+    async def _fetch_summary(self, shot_id: str) -> ShotSummary:
+        try:
+            return parse_shot(shot_id, await self.client.get_shot(shot_id))
+        except DecentApiError as err:
+            # Older shots may only exist in the legacy format.
+            LOGGER.debug("No v2 data for shot %s: %s", shot_id, err)
+            return ShotSummary(shot_id=shot_id)
+
+    async def _count_brews(self, shot_ids: list[str], newest: ShotSummary | None = None) -> None:
+        """Add the brews among shot files newer than the last one counted."""
+        if self._brews_through is None:
+            # First run: start from zero at the newest shot. The
+            # set_brew_count action sets a starting total.
+            self.brew_count = 0
+            self._brews_through = shot_ids[-1]
+            await self._async_save_store()
+            return
+        new = [shot_id for shot_id in shot_ids if shot_id > self._brews_through]
+        if not new:
+            return
+        if len(new) > MAX_BREW_FETCH:
+            LOGGER.warning(
+                "%s new shots since the last brew count; counting the newest %s",
+                len(new),
+                MAX_BREW_FETCH,
+            )
+            new = new[-MAX_BREW_FETCH:]
+        count = self.brew_count or 0
+        through = self._brews_through
+        for shot_id in new:
+            if newest is not None and shot_id == newest.shot_id:
+                summary = newest
+            else:
+                try:
+                    summary = await self._fetch_summary(shot_id)
+                except DecentError as err:
+                    LOGGER.debug("Could not read shot %s to count it: %s", shot_id, err)
+                    break  # try again at the next check
+            if is_brew(summary.beverage_type, summary.profile):
+                count += 1
+            through = shot_id
+        if through != self._brews_through:
+            self.brew_count = count
+            self._brews_through = through
+            await self._async_save_store()
+
+    async def async_set_brew_count(self, count: int, through: str | None = None) -> None:
+        """Set the brew total, as of a shot (default: the newest shot)."""
+        if through is None:
+            shot_ids = await self.client.list_shots()
+            through = shot_ids[-1] if shot_ids else "0"
+        self.brew_count = count
+        self._brews_through = through
+        await self._async_save_store()
+        # Count anything newer than ``through`` now.
+        async with self._lock:
+            await self._count_brews(await self.client.list_shots())
+        self.async_update_listeners()
 
     def _notify(self, event_type: str, summary: ShotSummary) -> None:
         for listener in list(self._shot_listeners):
@@ -399,7 +474,7 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             changed = True
         self.profiles = profiles
         if changed:
-            await self._store.async_save({"profiles": self._title_cache})
+            await self._async_save_store()
 
     async def async_refresh_profiles(self, force: bool = False) -> None:
         """Refresh profiles now (re-reading every title when forced)."""

@@ -73,3 +73,19 @@ plan_next_shot:
       example: "20261204T232927"
       selector:
         text:
+
+set_brew_count:
+  fields:
+    config_entry_id: *entry
+    count:
+      required: true
+      example: 1700
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          mode: box
+    shot_id:
+      example: "20261204T232927"
+      selector:
+        text:

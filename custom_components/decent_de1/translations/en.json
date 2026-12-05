@@ -199,6 +199,9 @@
       "espresso_count": {
         "name": "Espresso count"
       },
+      "brews": {
+        "name": "Brews"
+      },
       "steaming_count": {
         "name": "Steaming count"
       },
@@ -269,7 +272,12 @@
         "name": "Last shot extraction yield"
       },
       "last_shot_visualizer": {
-        "name": "Last shot on Visualizer"
+        "name": "Last shot on Visualizer",
+        "state_attributes": {
+          "url": {
+            "name": "Link"
+          }
+        }
       }
     }
   },
@@ -400,6 +408,24 @@
         "shot_id": {
           "name": "Shot ID",
           "description": "The shot to copy, as returned by List shots."
+        }
+      }
+    },
+    "set_brew_count": {
+      "name": "Set brew count",
+      "description": "Sets the Brews total, for example to include shots from before the integration was added. Shots newer than the given shot are then counted on top.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The DE1 to use."
+        },
+        "count": {
+          "name": "Count",
+          "description": "Brews up to and including the given shot (cleaning and calibration runs not included)."
+        },
+        "shot_id": {
+          "name": "Shot ID",
+          "description": "The last shot included in the count. Defaults to the newest shot."
         }
       }
     }

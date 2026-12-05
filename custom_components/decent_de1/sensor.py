@@ -107,6 +107,21 @@ class DecentSensorEntityDescription(SensorEntityDescription):
     """Describes a DE1 sensor."""
 
     value_fn: Callable[[DecentCoordinator], StateType | datetime]
+    attr_fn: Callable[[DecentCoordinator], dict[str, Any] | None] | None = None
+
+
+def _visualizer_short(shot: ShotSummary) -> str | None:
+    """A short label for the shot's Visualizer page: its ID's first 8 characters."""
+    if not shot.visualizer_url:
+        return None
+    return shot.visualizer_url.rstrip("/").rsplit("/", 1)[-1][:8]
+
+
+def _visualizer_attrs(coordinator: DecentCoordinator) -> dict[str, Any] | None:
+    shot = coordinator.last_shot
+    if shot is None or not shot.visualizer_url:
+        return None
+    return {"url": shot.visualizer_url}
 
 
 SENSORS: tuple[DecentSensorEntityDescription, ...] = (
@@ -164,6 +179,12 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
         translation_key="espresso_count",
         state_class=SensorStateClass.TOTAL_INCREASING,
         value_fn=_sticky_int("espresso_count"),
+    ),
+    DecentSensorEntityDescription(
+        key="brews",
+        translation_key="brews",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda c: c.brew_count,
     ),
     DecentSensorEntityDescription(
         key="steaming_count",
@@ -330,7 +351,8 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
     DecentSensorEntityDescription(
         key="last_shot_visualizer",
         translation_key="last_shot_visualizer",
-        value_fn=_shot(lambda s: s.visualizer_url),
+        value_fn=_shot(_visualizer_short),
+        attr_fn=_visualizer_attrs,
     ),
     DecentSensorEntityDescription(
         key="last_shot_tds",
@@ -379,3 +401,10 @@ class DecentSensor(DecentEntity, SensorEntity):
     def native_value(self) -> StateType | datetime:
         """Return the sensor value."""
         return self.entity_description.value_fn(self.coordinator)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return extra attributes, such as the Visualizer link."""
+        if self.entity_description.attr_fn is None:
+            return None
+        return self.entity_description.attr_fn(self.coordinator)

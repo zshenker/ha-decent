@@ -34,6 +34,7 @@ ATTR_INCLUDE_CURVES = "include_curves"
 ATTR_INCLUDE_METADATA = "include_metadata"
 ATTR_INCLUDE_CONTENT = "include_content"
 ATTR_SELECT = "select"
+ATTR_COUNT = "count"
 
 SERVICE_LIST_PROFILES = "list_profiles"
 SERVICE_GET_PROFILE = "get_profile"
@@ -41,6 +42,7 @@ SERVICE_UPLOAD_PROFILE = "upload_profile"
 SERVICE_LIST_SHOTS = "list_shots"
 SERVICE_GET_SHOT = "get_shot"
 SERVICE_PLAN_NEXT_SHOT = "plan_next_shot"
+SERVICE_SET_BREW_COUNT = "set_brew_count"
 
 _ENTRY = {vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string}
 
@@ -80,6 +82,13 @@ SCHEMAS: dict[str, vol.Schema] = {
         }
     ),
     SERVICE_PLAN_NEXT_SHOT: vol.Schema({**_ENTRY, vol.Required(ATTR_SHOT_ID): _SHOT_ID}),
+    SERVICE_SET_BREW_COUNT: vol.Schema(
+        {
+            **_ENTRY,
+            vol.Required(ATTR_COUNT): vol.All(vol.Coerce(int), vol.Range(min=0)),
+            vol.Optional(ATTR_SHOT_ID): _SHOT_ID,
+        }
+    ),
 }
 
 
@@ -240,6 +249,13 @@ async def _plan_next_shot(
     return None
 
 
+async def _set_brew_count(
+    hass: HomeAssistant, coordinator: DecentCoordinator, call: ServiceCall
+) -> ServiceResponse:
+    await coordinator.async_set_brew_count(call.data[ATTR_COUNT], call.data.get(ATTR_SHOT_ID))
+    return None
+
+
 HANDLERS: dict[str, tuple[_Handler, SupportsResponse]] = {
     SERVICE_LIST_PROFILES: (_list_profiles, SupportsResponse.ONLY),
     SERVICE_GET_PROFILE: (_get_profile, SupportsResponse.ONLY),
@@ -247,6 +263,7 @@ HANDLERS: dict[str, tuple[_Handler, SupportsResponse]] = {
     SERVICE_LIST_SHOTS: (_list_shots, SupportsResponse.ONLY),
     SERVICE_GET_SHOT: (_get_shot, SupportsResponse.ONLY),
     SERVICE_PLAN_NEXT_SHOT: (_plan_next_shot, SupportsResponse.NONE),
+    SERVICE_SET_BREW_COUNT: (_set_brew_count, SupportsResponse.NONE),
 }
 
 

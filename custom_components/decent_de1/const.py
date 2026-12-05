@@ -22,6 +22,11 @@ ACTIVE_INTERVAL: Final = 2  # seconds, brewing / steaming / water / flush
 # After a wake or sleep command, the switch shows the requested state until the
 # machine reports it, or this many seconds pass.
 POWER_CONFIRM_TIMEOUT: Final = 30  # seconds
+# Shots of these beverage types aren't brews (the brew counter skips them).
+NON_BREW_TYPES: Final = frozenset({"cleaning", "calibrate"})
+NON_BREW_TITLE_PREFIXES: Final = ("Cleaning/", "Test/")
+# At most this many new shot files are read in one go to count brews.
+MAX_BREW_FETCH: Final = 50
 
 # How long after a shot ends to keep looking for the new shot file (the app
 # saves it a few seconds after the pour, once the scale settles).

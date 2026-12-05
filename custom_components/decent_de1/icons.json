@@ -81,7 +81,10 @@
         "default": "mdi:percent"
       },
       "last_shot_visualizer": {
-        "default": "mdi:chart-line"
+        "default": "mdi:open-in-new"
+      },
+      "brews": {
+        "default": "mdi:coffee"
       }
     }
   },
@@ -103,6 +106,9 @@
     },
     "plan_next_shot": {
       "service": "mdi:clipboard-text-clock-outline"
+    },
+    "set_brew_count": {
+      "service": "mdi:counter"
     }
   }
 }

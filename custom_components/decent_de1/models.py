@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 import re
 from typing import Any
 
+from .const import NON_BREW_TITLE_PREFIXES, NON_BREW_TYPES
+
 _TITLE_RE = re.compile(
     r'^profile_title[ \t]+(?:\{(?P<braced>[^\n]*)\}|"(?P<quoted>[^\n]*)"|(?P<bare>[^\n]*?))[ \t]*$',
     re.MULTILINE,
@@ -160,6 +162,13 @@ class ShotSummary:
         data.pop("machine")
         data["time"] = self.time.isoformat() if self.time else None
         return data
+
+
+def is_brew(beverage_type: str | None, profile: str | None) -> bool:
+    """Return False for cleaning and calibration runs."""
+    if beverage_type:
+        return beverage_type.lower() not in NON_BREW_TYPES
+    return not (profile or "").startswith(NON_BREW_TITLE_PREFIXES)
 
 
 def shot_time_from_id(shot_id: str) -> datetime | None:

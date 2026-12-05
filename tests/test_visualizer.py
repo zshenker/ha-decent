@@ -182,10 +182,9 @@ async def test_links_shots(
     freezer.tick(timedelta(seconds=31))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert (
-        hass.states.get("sensor.decent_de1_last_shot_on_visualizer").state
-        == "https://visualizer.coffee/shots/v-1"
-    )
+    linked = hass.states.get("sensor.decent_de1_last_shot_on_visualizer")
+    assert linked.state == "v-1"
+    assert linked.attributes["url"] == "https://visualizer.coffee/shots/v-1"
     # The startup shot is linked quietly: no event for an old shot.
     assert hass.states.get("event.decent_de1_shot").state == "unknown"
 
@@ -223,10 +222,9 @@ async def test_links_shots(
     freezer.tick(timedelta(seconds=301))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert (
-        hass.states.get("sensor.decent_de1_last_shot_on_visualizer").state
-        == "https://visualizer.coffee/shots/v-2"
-    )
+    linked = hass.states.get("sensor.decent_de1_last_shot_on_visualizer")
+    assert linked.state == "v-2"
+    assert linked.attributes["url"] == "https://visualizer.coffee/shots/v-2"
     event = hass.states.get("event.decent_de1_shot")
     assert event.attributes["event_type"] == "visualizer_linked"
     assert event.attributes["visualizer_url"] == "https://visualizer.coffee/shots/v-2"
@@ -304,8 +302,7 @@ async def test_visualizer_added_later_links_without_reload(
     freezer.tick(timedelta(seconds=2))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert (
-        hass.states.get("sensor.decent_de1_last_shot_on_visualizer").state
-        == "https://visualizer.coffee/shots/v-1"
-    )
+    linked = hass.states.get("sensor.decent_de1_last_shot_on_visualizer")
+    assert linked.state == "v-1"
+    assert linked.attributes["url"] == "https://visualizer.coffee/shots/v-1"
     assert hass.states.get("event.decent_de1_shot").state == "unknown"

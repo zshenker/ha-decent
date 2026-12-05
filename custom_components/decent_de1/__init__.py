@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PORT, Platform
+from homeassistant.const import CONF_EMAIL, CONF_HOST, CONF_PASSWORD, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_entry_oauth2_flow, config_validation as cv
@@ -11,7 +11,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .api import DecentClient
-from .const import CONF_AUTH_KEY, DEFAULT_PORT, DOMAIN
+from .const import (
+    AUTH_METHOD_PASSWORD,
+    CONF_AUTH_KEY,
+    CONF_AUTH_METHOD,
+    DEFAULT_PORT,
+    DOMAIN,
+)
 from .coordinator import DecentConfigEntry, DecentCoordinator
 from .services import async_setup_services
 from .visualizer import (
@@ -19,6 +25,7 @@ from .visualizer import (
     VisualizerClient,
     VisualizerError,
     async_register_visualizer,
+    basic_auth,
     is_visualizer_entry,
 )
 
@@ -63,6 +70,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def _async_setup_visualizer(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up a Visualizer.coffee account."""
+    if entry.data.get(CONF_AUTH_METHOD) == AUTH_METHOD_PASSWORD:
+        client = VisualizerClient(
+            async_get_clientsession(hass),
+            basic_auth(entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]),
+        )
+        return await _async_check_visualizer(entry, client)
+
     async_register_visualizer(hass)
     try:
         implementation = (
@@ -74,11 +88,17 @@ async def _async_setup_visualizer(hass: HomeAssistant, entry: ConfigEntry) -> bo
         raise ConfigEntryNotReady("Visualizer sign-in is not available") from err
     session = config_entry_oauth2_flow.OAuth2Session(hass, entry, implementation)
 
-    async def _token() -> str:
+    async def _bearer() -> str:
         await session.async_ensure_token_valid()
-        return session.token["access_token"]
+        return f"Bearer {session.token['access_token']}"
 
-    client = VisualizerClient(async_get_clientsession(hass), _token)
+    return await _async_check_visualizer(
+        entry, VisualizerClient(async_get_clientsession(hass), _bearer)
+    )
+
+
+async def _async_check_visualizer(entry: ConfigEntry, client: VisualizerClient) -> bool:
+    """Check the sign-in works, then keep the client."""
     try:
         await client.me()
     except VisualizerAuthError as err:

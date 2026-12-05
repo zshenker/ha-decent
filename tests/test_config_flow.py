@@ -19,9 +19,19 @@ from homeassistant.data_entry_flow import FlowResultType
 from .conftest import FakeTablet
 
 
+async def _start_de1(hass: HomeAssistant):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.MENU
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "de1"}
+    )
+    assert result["step_id"] == "de1"
+    return result
+
+
 async def test_user_flow(hass: HomeAssistant, tablet: FakeTablet) -> None:
     """A reachable tablet creates an entry."""
-    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await _start_de1(hass)
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_HOST: " 192.0.2.10 ", CONF_PORT: 8888}
@@ -33,7 +43,7 @@ async def test_user_flow(hass: HomeAssistant, tablet: FakeTablet) -> None:
 
 async def test_user_flow_errors(hass: HomeAssistant, tablet: FakeTablet) -> None:
     """Errors are shown, and the flow recovers."""
-    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await _start_de1(hass)
     for error, key in (
         (DecentConnectionError("x"), "cannot_connect"),
         (DecentAuthError("x"), "invalid_auth"),
@@ -59,7 +69,7 @@ async def test_already_configured(
 ) -> None:
     """The same host and port can only be added once."""
     config_entry.add_to_hass(hass)
-    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await _start_de1(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_HOST: "192.0.2.10", CONF_PORT: 8888}
     )

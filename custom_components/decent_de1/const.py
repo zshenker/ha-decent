@@ -79,6 +79,11 @@ EVENT_SHOT_COMPLETED: Final = "shot_completed"
 CONF_ENTRY_TYPE: Final = "entry_type"
 ENTRY_TYPE_VISUALIZER: Final = "visualizer"
 
+# Visualizer sign-in: email + password (HTTP Basic, the default) or OAuth.
+CONF_AUTH_METHOD: Final = "auth_method"
+AUTH_METHOD_PASSWORD: Final = "password"
+AUTH_METHOD_OAUTH: Final = "oauth"
+
 # Visualizer.coffee (link only, OAuth with PKCE). The client ID belongs to a
 # non-confidential app registered at https://visualizer.coffee/oauth/applications
 # with the redirect URI https://my.home-assistant.io/redirect/oauth.

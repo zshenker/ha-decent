@@ -17,6 +17,8 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
 from custom_components.decent_de1.const import (
+    AUTH_METHOD_PASSWORD,
+    CONF_AUTH_METHOD,
     CONF_ENTRY_TYPE,
     DOMAIN,
     ENTRY_TYPE_VISUALIZER,
@@ -25,6 +27,7 @@ from custom_components.decent_de1.const import (
     VISUALIZER_TOKEN_URL,
 )
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
+from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_entry_oauth2_flow
@@ -35,11 +38,27 @@ SHOT_CLOCK = 1796398167  # the sample shot
 NEW_CLOCK = 1796450000
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def client_id() -> Generator[None]:
     """Pretend the integration ships a Visualizer client ID."""
     with patch("custom_components.decent_de1.visualizer.VISUALIZER_CLIENT_ID", "test-client"):
         yield
+
+
+@pytest.fixture
+def password_entry() -> MockConfigEntry:
+    """A Visualizer account signed in with email and password."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title="Visualizer (Zac)",
+        unique_id="visualizer_u-1",
+        data={
+            CONF_ENTRY_TYPE: ENTRY_TYPE_VISUALIZER,
+            CONF_AUTH_METHOD: AUTH_METHOD_PASSWORD,
+            CONF_EMAIL: "me@example.com",
+            CONF_PASSWORD: "pw",
+        },
+    )
 
 
 @pytest.fixture
@@ -62,7 +81,7 @@ def visualizer_entry() -> MockConfigEntry:
     )
 
 
-@pytest.mark.usefixtures("current_request_with_host")
+@pytest.mark.usefixtures("current_request_with_host", "client_id")
 async def test_oauth_flow(
     hass: HomeAssistant,
     hass_client_no_auth: ClientSessionGenerator,
@@ -73,6 +92,11 @@ async def test_oauth_flow(
     assert result["type"] is FlowResultType.MENU
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "visualizer"}
+    )
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["visualizer_password", "visualizer_oauth"]
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "visualizer_oauth"}
     )
     assert result["type"] is FlowResultType.EXTERNAL_STEP
     url = result["url"]
@@ -103,6 +127,7 @@ async def test_oauth_flow(
     assert result["result"].state is ConfigEntryState.LOADED
 
 
+@pytest.mark.usefixtures("client_id")
 async def test_expired_sign_in_starts_reauth(
     hass: HomeAssistant, visualizer_entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
 ) -> None:
@@ -118,7 +143,7 @@ async def test_expired_sign_in_starts_reauth(
 async def test_links_shots(
     hass: HomeAssistant,
     config_entry: MockConfigEntry,
-    visualizer_entry: MockConfigEntry,
+    password_entry: MockConfigEntry,
     tablet: FakeTablet,
     aioclient_mock: AiohttpClientMocker,
     freezer: FrozenDateTimeFactory,
@@ -130,12 +155,15 @@ async def test_links_shots(
         params={"start_date": "2026-12-04", "items": 100},
         json={"data": [{"id": "old-id", "clock": SHOT_CLOCK - 3600}, {"id": "v-1", "clock": SHOT_CLOCK + 1}]},
     )
-    visualizer_entry.add_to_hass(hass)
+    password_entry.add_to_hass(hass)
     config_entry.add_to_hass(hass)
     # Setting up one entry sets up the integration, which loads both.
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
-    assert visualizer_entry.state is ConfigEntryState.LOADED
+    assert password_entry.state is ConfigEntryState.LOADED
+    # Requests use HTTP Basic with the account's email and password.
+    _method, _url, _data, headers = aioclient_mock.mock_calls[0]
+    assert headers["Authorization"] == "Basic bWVAZXhhbXBsZS5jb206cHc="
     assert hass.states.get("sensor.decent_de1_last_shot_on_visualizer").state == "unknown"
 
     freezer.tick(timedelta(seconds=31))
@@ -185,3 +213,50 @@ async def test_links_shots(
     event = hass.states.get("event.decent_de1_shot")
     assert event.attributes["event_type"] == "visualizer_linked"
     assert event.attributes["visualizer_url"] == "https://visualizer.coffee/shots/v-2"
+
+
+async def test_password_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    """Without a client ID, Visualizer goes straight to email and password."""
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "visualizer"}
+    )
+    assert result["step_id"] == "visualizer_password"
+
+    aioclient_mock.get(f"{VISUALIZER_API}/me", status=401)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "me@example.com", CONF_PASSWORD: "wrong"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{VISUALIZER_API}/me", json={"id": "u-1", "name": "Zac"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: " me@example.com ", CONF_PASSWORD: "pw"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Visualizer (Zac)"
+    assert result["data"] == {
+        CONF_ENTRY_TYPE: ENTRY_TYPE_VISUALIZER,
+        CONF_AUTH_METHOD: AUTH_METHOD_PASSWORD,
+        CONF_EMAIL: "me@example.com",
+        CONF_PASSWORD: "pw",
+    }
+
+
+async def test_password_reauth(
+    hass: HomeAssistant, password_entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A changed password is asked for again."""
+    aioclient_mock.get(f"{VISUALIZER_API}/me", status=401)
+    password_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(password_entry.entry_id)
+    (flow,) = hass.config_entries.flow.async_progress()
+    assert flow["step_id"] == "reauth_visualizer_password"
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{VISUALIZER_API}/me", json={"id": "u-1", "name": "Zac"})
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {CONF_PASSWORD: "new"})
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert password_entry.data[CONF_PASSWORD] == "new"

@@ -13,14 +13,17 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     OptionsFlow,
 )
-from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.const import CONF_EMAIL, CONF_HOST, CONF_PASSWORD, CONF_PORT
 from homeassistant.core import callback
 from homeassistant.helpers import config_entry_oauth2_flow, selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import DecentAuthError, DecentClient, DecentError
 from .const import (
+    AUTH_METHOD_OAUTH,
+    AUTH_METHOD_PASSWORD,
     CONF_AUTH_KEY,
+    CONF_AUTH_METHOD,
     CONF_ENTRY_TYPE,
     CONF_IDLE_INTERVAL,
     CONF_SLEEP_INTERVAL,
@@ -34,9 +37,11 @@ from .const import (
     VISUALIZER_SCOPE,
 )
 from .visualizer import (
+    VisualizerAuthError,
     VisualizerClient,
     VisualizerError,
     async_register_visualizer,
+    basic_auth,
     is_visualizer_entry,
 )
 
@@ -101,31 +106,44 @@ class DecentConfigFlow(
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Choose what to add (only the DE1 when Visualizer isn't available)."""
-        if async_register_visualizer(self.hass):
-            return self.async_show_menu(step_id="user", menu_options=["de1", "visualizer"])
-        return await self.async_step_de1()
+        """Choose what to add: a DE1, or a Visualizer.coffee account."""
+        return self.async_show_menu(step_id="user", menu_options=["de1", "visualizer"])
 
     async def async_step_visualizer(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Sign in to Visualizer.coffee."""
+        """Sign in to Visualizer.coffee (email + password unless OAuth is available)."""
+        if async_register_visualizer(self.hass):
+            return self.async_show_menu(
+                step_id="visualizer",
+                menu_options=["visualizer_password", "visualizer_oauth"],
+            )
+        return await self.async_step_visualizer_password()
+
+    async def async_step_visualizer_oauth(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Sign in to Visualizer.coffee with OAuth."""
         if not async_register_visualizer(self.hass):
             return self.async_abort(reason="visualizer_unavailable")
         return await self.async_step_pick_implementation()
 
-    async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
-        """Create (or update, on reauth) the Visualizer account entry."""
-        token = data["token"]["access_token"]
-
-        async def _token() -> str:
-            return token
-
+    async def _visualizer_me(
+        self, client: VisualizerClient
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Return (account, error key)."""
         try:
-            me = await VisualizerClient(async_get_clientsession(self.hass), _token).me()
+            return await client.me(), None
+        except VisualizerAuthError:
+            return None, "invalid_auth"
         except VisualizerError as err:
             LOGGER.debug("Visualizer /me failed: %s", err)
-            return self.async_abort(reason="oauth_failed")
+            return None, "cannot_connect"
+
+    async def _visualizer_finish(
+        self, me: dict[str, Any], data: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """Create the Visualizer entry, or update it on reauth."""
         await self.async_set_unique_id(f"visualizer_{me['id']}")
         data = {**data, CONF_ENTRY_TYPE: ENTRY_TYPE_VISUALIZER}
         if self.source == "reauth":
@@ -133,6 +151,64 @@ class DecentConfigFlow(
             return self.async_update_reload_and_abort(self._get_reauth_entry(), data=data)
         self._abort_if_unique_id_configured()
         return self.async_create_entry(title=f"Visualizer ({me.get('name')})", data=data)
+
+    async def async_step_visualizer_password(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Sign in to Visualizer.coffee with email and password."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            email = user_input[CONF_EMAIL].strip()
+            client = VisualizerClient(
+                async_get_clientsession(self.hass),
+                basic_auth(email, user_input[CONF_PASSWORD]),
+            )
+            me, error = await self._visualizer_me(client)
+            if me is not None:
+                return await self._visualizer_finish(
+                    me,
+                    {
+                        CONF_AUTH_METHOD: AUTH_METHOD_PASSWORD,
+                        CONF_EMAIL: email,
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    },
+                )
+            errors["base"] = error or "unknown"
+        return self.async_show_form(
+            step_id="visualizer_password",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_EMAIL, default=(user_input or {}).get(CONF_EMAIL, "")
+                    ): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.EMAIL, autocomplete="username"
+                        )
+                    ),
+                    vol.Required(CONF_PASSWORD): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.PASSWORD,
+                            autocomplete="current-password",
+                        )
+                    ),
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
+        """Create (or update, on reauth) the Visualizer account entry."""
+        bearer = f"Bearer {data['token']['access_token']}"
+
+        async def _bearer() -> str:
+            return bearer
+
+        me, _error = await self._visualizer_me(
+            VisualizerClient(async_get_clientsession(self.hass), _bearer)
+        )
+        if me is None:
+            return self.async_abort(reason="oauth_failed")
+        return await self._visualizer_finish(me, {**data, CONF_AUTH_METHOD: AUTH_METHOD_OAUTH})
 
     async def async_step_de1(
         self, user_input: dict[str, Any] | None = None
@@ -179,6 +255,8 @@ class DecentConfigFlow(
     ) -> ConfigFlowResult:
         """The tablet rejected the key, or the Visualizer sign-in expired."""
         if entry_data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_VISUALIZER:
+            if entry_data.get(CONF_AUTH_METHOD) == AUTH_METHOD_PASSWORD:
+                return await self.async_step_reauth_visualizer_password()
             return await self.async_step_reauth_visualizer()
         return await self.async_step_reauth_confirm()
 
@@ -188,7 +266,40 @@ class DecentConfigFlow(
         """Confirm signing in to Visualizer again."""
         if user_input is None:
             return self.async_show_form(step_id="reauth_visualizer")
-        return await self.async_step_visualizer()
+        return await self.async_step_visualizer_oauth()
+
+    async def async_step_reauth_visualizer_password(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the Visualizer password again."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            client = VisualizerClient(
+                async_get_clientsession(self.hass),
+                basic_auth(entry.data[CONF_EMAIL], user_input[CONF_PASSWORD]),
+            )
+            me, error = await self._visualizer_me(client)
+            if me is not None:
+                return await self._visualizer_finish(
+                    me, {**entry.data, CONF_PASSWORD: user_input[CONF_PASSWORD]}
+                )
+            errors["base"] = error or "unknown"
+        return self.async_show_form(
+            step_id="reauth_visualizer_password",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_PASSWORD): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.PASSWORD,
+                            autocomplete="current-password",
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"email": entry.data[CONF_EMAIL]},
+            errors=errors,
+        )
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None

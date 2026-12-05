@@ -82,7 +82,11 @@ automation:
 
 ## Visualizer.coffee
 
-To link shots to Visualizer, add the integration again and choose **A Visualizer.coffee account**, then sign in. The integration only asks for read access, and it never uploads anything. The DE1 app's Visualizer extension does the uploading. After each shot, the integration looks for it on Visualizer by its start time (after 1, 5 and 15 minutes). Free Visualizer accounts only list shots from the last month, which is fine for new shots.
+To link shots to Visualizer, add the integration again, choose **A Visualizer.coffee account**, and sign in with your Visualizer email and password. The password is stored in Home Assistant, like other integrations' credentials. The integration only reads from Visualizer: it never uploads, changes or deletes anything. The DE1 app's Visualizer extension does the uploading.
+
+After each shot, the integration looks for it on Visualizer by its start time (after 1, 5 and 15 minutes). Free Visualizer accounts only list shots from the last month, which is fine for new shots. If the password changes, Home Assistant asks for the new one.
+
+Sign-in with a Visualizer sign-in page (OAuth) is also supported. It appears as a second option once the integration includes a registered Visualizer app.
 
 ## How often it polls
 

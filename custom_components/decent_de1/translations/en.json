@@ -48,11 +48,37 @@
       "reauth_visualizer": {
         "title": "Sign in to Visualizer again",
         "description": "The Visualizer.coffee sign-in has expired or was revoked. Sign in again to keep linking shots."
+      },
+      "visualizer": {
+        "title": "Sign in to Visualizer.coffee",
+        "menu_options": {
+          "visualizer_password": "With email and password",
+          "visualizer_oauth": "With a Visualizer sign-in page (OAuth)"
+        }
+      },
+      "visualizer_password": {
+        "title": "Sign in to Visualizer.coffee",
+        "description": "Used only to find your uploaded shots, so they can be linked. Nothing is uploaded or changed.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        },
+        "data_description": {
+          "email": "The email address you sign in to visualizer.coffee with.",
+          "password": "Stored in Home Assistant, like other integrations' credentials."
+        }
+      },
+      "reauth_visualizer_password": {
+        "title": "Visualizer password rejected",
+        "description": "Visualizer rejected the password for {email}. Enter the current one.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
       "cannot_connect": "Could not reach the tablet. Check the address, that the DE1 app is open and that the Advanced REST API extension is enabled.",
-      "invalid_auth": "The tablet rejected the authentication key.",
+      "invalid_auth": "The DE1 tablet or Visualizer rejected the credentials.",
       "unknown": "Unexpected error."
     },
     "abort": {

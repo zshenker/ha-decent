@@ -29,7 +29,7 @@ These DE1 app extensions are optional:
 
 ## Installation
 
-1. In Home Assistant, add this repository as a custom repository: `https://github.com/zshenker/ha-decent` (category: Integration).
+1. In Home Assistant, go to **Settings > Marketplace** and search for **Decent Espresso**. If it isn't listed yet, add this repository as a custom repository from the Marketplace's three-dot menu: `https://github.com/zshenker/ha-decent` (type: Integration).
 2. Install **Decent Espresso** and restart Home Assistant.
 3. Go to **Settings > Devices & services > Add integration > Decent Espresso**, choose **A Decent DE1 machine**, and enter the tablet's IP address. Leave the port at 8888 and the key empty, unless you changed them in the extension's settings.
 

@@ -25,6 +25,18 @@ UPLOAD_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,99}\.tcl$")
 SHOT_ID_RE = re.compile(r"^\d{8}T\d{6}$")
 
 
+def describe_error(err: BaseException) -> str:
+    """Describe a request error without the request itself.
+
+    aiohttp's ClientResponseError (and TooManyRedirects) repr includes the
+    request URL with its query string and every request header, which would
+    put the tablet's auth key or a Visualizer password in the log.
+    """
+    if isinstance(err, aiohttp.ClientResponseError):
+        return f"{type(err).__name__} (HTTP {err.status})"
+    return type(err).__name__
+
+
 class DecentError(Exception):
     """Base error talking to the DE1 tablet."""
 
@@ -94,7 +106,9 @@ class DecentClient:
                     text = await resp.text(errors="replace")
                     status = resp.status
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
-            raise DecentConnectionError(f"Error talking to {self.base_url}: {err!r}") from err
+            raise DecentConnectionError(
+                f"Error talking to {self.base_url}: {describe_error(err)}"
+            ) from None
         if status in (401, 403):
             raise DecentAuthError("The tablet rejected the authentication key")
         if status >= 400:

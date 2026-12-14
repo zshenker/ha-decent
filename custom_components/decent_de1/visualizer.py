@@ -22,6 +22,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_entry_oauth2_flow
 
+from .api import describe_error
 from .const import (
     CONF_ENTRY_TYPE,
     DOMAIN,
@@ -76,7 +77,7 @@ class VisualizerClient:
                         raise VisualizerError(f"GET {path} returned HTTP {resp.status}")
                     return await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise VisualizerError(f"GET {path} failed: {err!r}") from err
+            raise VisualizerError(f"GET {path} failed: {describe_error(err)}") from None
 
     async def me(self) -> dict[str, Any]:
         """Return the signed-in account (id, name)."""

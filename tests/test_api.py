@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import traceback
+
 import aiohttp
+from multidict import CIMultiDict, CIMultiDictProxy
 import pytest
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from yarl import URL
 
 from custom_components.decent_de1.api import (
     DecentApiError,
@@ -12,11 +17,13 @@ from custom_components.decent_de1.api import (
     DecentClient,
     DecentConnectionError,
 )
+from custom_components.decent_de1.const import VISUALIZER_API
 from custom_components.decent_de1.models import (
     filename_from_title,
     parse_profile,
     parse_shot,
 )
+from custom_components.decent_de1.visualizer import VisualizerClient, VisualizerError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -127,3 +134,58 @@ def test_parse_shot() -> None:
     assert shot.bean_brand == "Test Roaster"
     assert shot.machine.app_version == "1.46.1.1"
     assert shot.as_dict()["time"] == "2026-12-04T15:29:27+00:00"
+
+
+def _leaky_errors(url: str, headers: dict[str, str]) -> list[Exception]:
+    """aiohttp errors whose repr carries the full request (URL and headers)."""
+    info = aiohttp.RequestInfo(URL(url), "GET", CIMultiDictProxy(CIMultiDict(headers)), URL(url))
+    return [
+        aiohttp.ClientResponseError(info, (), status=400, message="Bad Request"),
+        aiohttp.TooManyRedirects(info, (), status=302),
+        aiohttp.ContentTypeError(info, (), status=200),
+    ]
+
+
+def _assert_no_secret(err: BaseException, secret: str) -> None:
+    assert err.__cause__ is None
+    assert err.__suppress_context__
+    text = "".join(traceback.format_exception(err))
+    assert secret not in text
+    assert secret not in repr(err)
+
+
+async def test_errors_do_not_leak_auth_key(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The ?auth= key stays out of the error text and the logged traceback."""
+    client = DecentClient(async_get_clientsession(hass), "192.0.2.10", 8888, "s3cretkey")
+    url = f"{BASE}/api/status/details"
+    for leaky in _leaky_errors(f"{url}?auth=s3cretkey", {}):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(url, params={"auth": "s3cretkey"}, exc=leaky)
+        assert "s3cretkey" in repr(leaky)  # the leak this guards against
+        with pytest.raises(DecentConnectionError) as info:
+            await client.get_details()
+        _assert_no_secret(info.value, "s3cretkey")
+        assert type(leaky).__name__ in str(info.value)
+
+
+async def test_visualizer_errors_do_not_leak_password(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The Basic Authorization header stays out of Visualizer errors."""
+    basic = "Basic " + base64.b64encode(b"me@example.com:hunter2pw").decode()
+    secret = basic.split()[1]
+
+    async def auth_header() -> str:
+        return basic
+
+    client = VisualizerClient(async_get_clientsession(hass), auth_header)
+    for leaky in _leaky_errors(f"{VISUALIZER_API}/me", {"Authorization": basic}):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(f"{VISUALIZER_API}/me", exc=leaky)
+        assert secret in repr(leaky)  # the leak this guards against
+        with pytest.raises(VisualizerError) as info:
+            await client.me()
+        _assert_no_secret(info.value, secret)
+        assert "HTTP" in str(info.value)

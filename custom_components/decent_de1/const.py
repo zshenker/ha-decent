@@ -30,6 +30,8 @@ APP_SWITCH_CHECK_INTERVAL: Final = 60  # seconds
 DEFAULT_SLEEP_INTERVAL: Final = 60  # seconds, machine asleep
 DEFAULT_IDLE_INTERVAL: Final = 15  # seconds, machine awake and idle
 ACTIVE_INTERVAL: Final = 2  # seconds, brewing / steaming / water / flush
+LIVE_PUSH_INTERVAL: Final = 1  # seconds, at most, between pushed live shot values
+EXTRAS_PUSH_INTERVAL: Final = 30  # seconds, at most, between pushed water/profile/battery
 # After a wake or sleep command, the switch shows the requested state until the
 # machine reports it, or this many seconds pass.
 POWER_CONFIRM_TIMEOUT: Final = 30  # seconds

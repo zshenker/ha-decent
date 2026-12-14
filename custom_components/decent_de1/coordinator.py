@@ -19,7 +19,16 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import DecentApiError, DecentAuthError, DecentConnectionError, DecentError
-from .backend import Backend, ShotRef, async_other_app_answers, de1app_shot_time
+from .backend import (
+    PUSH_EXTRAS,
+    PUSH_MACHINE,
+    PUSH_SCALE,
+    PUSH_SHOT,
+    Backend,
+    ShotRef,
+    async_other_app_answers,
+    de1app_shot_time,
+)
 from .const import (
     ACTIVE_INTERVAL,
     APP_SWITCH_CHECK_INTERVAL,
@@ -30,8 +39,10 @@ from .const import (
     DOMAIN,
     EVENT_SHOT_COMPLETED,
     EVENT_VISUALIZER_LINKED,
+    EXTRAS_PUSH_INTERVAL,
     IDLE_STATES,
     LIVE_KEYS,
+    LIVE_PUSH_INTERVAL,
     LOGGER,
     MAX_BREW_FETCH,
     POWER_CONFIRM_TIMEOUT,
@@ -170,6 +181,11 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         self._lock = asyncio.Lock()
         self._link_unsub: Callable[[], None] | None = None
         self._last_app_check = 0.0
+        # Live feeds (Decaid): which are open, and when values were last pushed.
+        self._feeds: set[str] = set()
+        self._push_state: str | None = None
+        self._last_live_push = 0.0
+        self._last_extras_push = 0.0
         entry.async_on_unload(self._cancel_link)
 
     # Settings ------------------------------------------------------------
@@ -185,7 +201,8 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
     def _interval_for(self, state: str) -> timedelta:
         if state in SLEEP_STATES:
             seconds = self._sleep_interval(self.config_entry)
-        elif state in IDLE_STATES:
+        elif state in IDLE_STATES or self.push_connected:
+            # With the machine feed open, changes arrive as they happen.
             seconds = self._idle_interval(self.config_entry)
         else:
             seconds = ACTIVE_INTERVAL
@@ -284,10 +301,7 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             if not self.profiles or now - self._last_profile_check > PROFILE_REFRESH_INTERVAL:
                 await self._refresh_profiles(now)
 
-        live: dict[str, float | None] = {}
-        if state in SHOT_STATES:
-            live = {key: last_number(details.get(key)) for key in LIVE_KEYS}
-
+        self._push_state = state
         self.update_interval = self._interval_for(state)
         if self._power_target is not None:
             if (state not in SLEEP_STATES) == self._power_target or now > self._power_target_until:
@@ -295,12 +309,89 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             else:
                 # Waiting for the machine to wake or sleep: check again soon.
                 self.update_interval = timedelta(seconds=ACTIVE_INTERVAL)
+        return self._make_data(details)
+
+    def _make_data(self, details: dict[str, Any]) -> DecentData:
+        state = str(details.get("state") or "")
+        live: dict[str, float | None] = {}
+        if state in SHOT_STATES:
+            live = {key: last_number(details.get(key)) for key in LIVE_KEYS}
         return DecentData(
             state=state,
             substate=details.get("substate"),
             details=details,
             sticky=dict(self._sticky),
             live=live,
+        )
+
+    # Live feeds ----------------------------------------------------------
+
+    @property
+    def feeds(self) -> frozenset[str]:
+        """The app's live feeds that are open now."""
+        return frozenset(self._feeds)
+
+    @property
+    def push_connected(self) -> bool:
+        """Return True while the app pushes machine changes to us."""
+        return "machine/snapshot" in self._feeds
+
+    @callback
+    def async_start_push(self) -> None:
+        """Follow the app's live feeds (Decaid); stopped when the entry unloads."""
+        for channel in self.backend.push_channels:
+            self.config_entry.async_create_background_task(
+                self.hass,
+                self.backend.listen(channel, self._on_push, self._on_feed_connected),
+                f"{DOMAIN} feed {channel}",
+            )
+
+    @callback
+    def _on_feed_connected(self, channel: str, connected: bool) -> None:
+        if connected:
+            self._feeds.add(channel)
+        else:
+            self._feeds.discard(channel)
+        LOGGER.debug("Decaid feed %s %s", channel, "open" if connected else "closed")
+
+    @callback
+    def _on_push(self, kind: str) -> None:
+        """A feed changed something: show it, without flooding the recorder.
+
+        A new machine state is checked with a full refresh (which also looks
+        for a finished shot). Live shot values are shown at most once a
+        second, other values (water, profile, battery) at most every 30 s.
+        """
+        if self.data is None or (details := self.backend.pushed_details()) is None:
+            return
+        now = time.monotonic()
+        state = str(details.get("state") or "")
+        if kind == PUSH_SHOT:
+            self._shot_watch_until = now + SHOT_SETTLE_WINDOW
+            self._last_shot_check = 0.0
+            self._request_refresh()
+        elif state != self._push_state:
+            # Asked once per new state (the refresh is debounced).
+            self._push_state = state
+            self._request_refresh()
+        elif state != self.data.state:
+            return  # that refresh hasn't finished yet
+        elif kind in (PUSH_MACHINE, PUSH_SCALE) and state in SHOT_STATES:
+            if now - self._last_live_push >= LIVE_PUSH_INTERVAL:
+                self._last_live_push = now
+                self.async_set_updated_data(self._make_data(details))
+        elif (
+            kind == PUSH_EXTRAS
+            and state not in SHOT_STATES
+            and now - self._last_extras_push >= EXTRAS_PUSH_INTERVAL
+        ):
+            self._last_extras_push = now
+            self.async_set_updated_data(self._make_data(details))
+
+    @callback
+    def _request_refresh(self) -> None:
+        self.config_entry.async_create_background_task(
+            self.hass, self.async_request_refresh(), f"{DOMAIN} pushed refresh"
         )
 
     async def _check_app_switch(self) -> None:

@@ -52,7 +52,7 @@ These DE1 app extensions are optional (Decaid has these features built in):
 | **Brews** | Shots that aren't cleaning or calibration runs (espresso, filter, tea, and so on), counted by the integration from each new shot. Starts at 0; use the **Set brew count** action to include earlier shots. The count carries on if you switch apps. |
 | **Tablet battery**, **Tablet charging** | The app turns the tablet charger on and off to protect its battery. |
 | **Profile** select | The profiles the app shows (hidden ones are left out), by title. With Decaid, choosing one puts it into Decaid's workflow, as its skins do. |
-| **Shot pressure**, **flow**, **weight**, **time**, **basket temperature** | Live, only while a shot is pulling. With Decaid, shot weight isn't available yet (it comes from Decaid's live feed, planned for a later version). |
+| **Shot pressure**, **flow**, **weight**, **time**, **basket temperature** | Live, only while a shot is pulling. Shot weight needs a Bluetooth scale connected to the app. With Decaid, these update up to once a second. |
 | **Last shot** (time), **profile**, **weight**, **dose**, **ratio**, **duration**, **peak pressure**, **enjoyment** | From the newest shot. Enjoyment is 0-100 (Decaid's 0-10 ratings are scaled). TDS and extraction yield are available but disabled by default. |
 | **Last shot on Visualizer** | A short ID for the shot's Visualizer.coffee page, once it's been uploaded and found (or, with Decaid, as soon as Decaid's Visualizer plugin has uploaded it). The full link is in its **Link** attribute. |
 | **Recent brews** | The last 20 brews. Its `shots` attribute lists each one's time, profile, beverage type, dose, weight, ratio, duration, enjoyment and Visualizer link. The list isn't saved in Home Assistant's history. |
@@ -119,9 +119,29 @@ After each shot, the integration looks for it on Visualizer by its start time (a
 
 Sign-in with a Visualizer sign-in page (OAuth) is also supported. It appears as a second option once the integration includes a registered Visualizer app.
 
-## How often it polls
+## How often it updates
 
-The tablet is asked for updates every 60 seconds while the machine sleeps, every 15 seconds while it's awake and idle, and every 2 seconds while a shot, steam or hot water is running. You can change the first two in the integration's options. The shot list is checked after each shot and every 15 minutes. With the DE1 app, profile titles are read once and then cached.
+**DE1 app:** the tablet is asked for updates every 60 seconds while the machine sleeps, every 15 seconds while it's awake and idle, and every 2 seconds while a shot, steam or hot water is running. You can change the first two in the integration's options. Profile titles are read once and then cached.
+
+**Decaid:** the integration also follows Decaid's live feeds (WebSockets on the same port), so changes show up as they happen:
+
+- A new machine state (waking, sleeping, a shot starting or ending) is read at once.
+- Live shot values (pressure, flow, weight, ...) update at most once a second, and only while a shot is pulling. Decaid sends machine frames several times a second, even while the machine sleeps; the rest are dropped, so Home Assistant's database isn't written to more than needed.
+- Water level, tablet battery and the chosen profile and coffee update at most every 30 seconds.
+- A finished shot is picked up as soon as Decaid has saved it.
+
+It still polls as above, but at the idle rate instead of every 2 seconds, in case a feed misses something, and if a feed drops it's reopened after a pause that grows up to 5 minutes. The diagnostics download lists which feeds are open.
+
+With either app, the shot list is checked after each shot and every 15 minutes.
+
+The live shot sensors change often during a shot. If Home Assistant runs from an SD card, you can keep them out of its history with a recorder exclusion, for example:
+
+```yaml
+recorder:
+  exclude:
+    entity_globs:
+      - sensor.decent_de1_shot_*
+```
 
 If the app stops answering and the other app answers instead, the integration reloads onto it (checked at most once a minute).
 

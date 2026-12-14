@@ -74,6 +74,44 @@ class ShotRef:
 
 type ValueGetter = Callable[[str], Any]
 
+# Kinds of pushed change (see DecaidBackend._apply_push).
+PUSH_MACHINE = "machine"
+PUSH_SCALE = "scale"
+PUSH_EXTRAS = "extras"
+PUSH_SHOT = "shot"
+# Decaid's feeds that the integration follows (ws/v1/...).
+PUSH_CHANNELS = (
+    "machine/snapshot",
+    "machine/shotState",
+    "machine/waterLevels",
+    "scale/snapshot",
+    "app/events",
+    "devices",
+)
+
+
+def _workflow_extras(workflow: Mapping[str, Any]) -> dict[str, Any]:
+    """The active profile and coffee, from Decaid's workflow."""
+    profile = workflow.get("profile") or {}
+    context = workflow.get("context") or {}
+    return {
+        "profile": workflow.get("profileHash"),
+        "profile_title": profile.get("title"),
+        "bean_brand": context.get("coffeeRoaster"),
+        "bean_type": context.get("coffeeName"),
+    }
+
+
+def _charging_extras(charging: Any) -> dict[str, Any]:
+    """The tablet's battery and charger, from Decaid's charging state."""
+    extras: dict[str, Any] = {}
+    if isinstance(charging, Mapping):
+        if "batteryPercent" in charging:
+            extras["battery_percent"] = charging["batteryPercent"]
+        if "usbChargerOn" in charging:
+            extras["charger_on"] = 1 if charging["usbChargerOn"] else 0
+    return extras
+
 
 class Backend(ABC):
     """One app on the tablet."""
@@ -153,6 +191,26 @@ class Backend(ABC):
     async def plan_next_shot(self, shot_id: str) -> None:
         """Copy a shot's beans, grind and dose into the next shot."""
         raise DecentUnsupportedError("plan_next_shot")
+
+    # Live feeds ----------------------------------------------------------
+
+    @property
+    def push_channels(self) -> tuple[str, ...]:
+        """The app's live feeds (none for the DE1 app: it is polled)."""
+        return ()
+
+    async def listen(
+        self,
+        channel: str,
+        on_push: Callable[[str], None],
+        on_connected: Callable[[str, bool], None],
+    ) -> None:
+        """Follow one live feed until cancelled; ``on_push(kind)`` after each useful frame."""
+        raise DecentUnsupportedError("listen")
+
+    def pushed_details(self) -> dict[str, Any] | None:
+        """The details from the newest pushed frames, if any."""
+        return None
 
 
 # The DE1 app ---------------------------------------------------------------
@@ -335,6 +393,11 @@ class DecaidBackend(Backend):
         self._extras: dict[str, Any] = {}
         self._records: dict[str, dict[str, Any]] = {}
         self._shot_started: float | None = None
+        # From the live feeds: the newest machine frame (as details), the
+        # scale's newest frame while connected, and the workflow revision.
+        self._pushed: dict[str, Any] | None = None
+        self._scale: dict[str, Any] | None = None
+        self._workflow_revision = -1
 
     @property
     def configuration_url(self) -> str:
@@ -363,8 +426,16 @@ class DecaidBackend(Backend):
 
     async def get_details(self) -> dict[str, Any]:
         """The machine state; water, profile and battery when it isn't busy."""
-        snapshot = await self.client.get_state()
-        raw_state = snapshot["state"]
+        details = self._snapshot_details(await self.client.get_state())
+        if details["state"] not in _BUSY_STATES or not self._extras:
+            await self._read_extras()
+        if self.machine == MachineInfo():
+            await self._read_machine()
+        return {**self._extras, **details}
+
+    def _snapshot_details(self, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+        """A machine snapshot (polled or pushed) as details."""
+        raw_state = snapshot.get("state") or {}
         raw = str(raw_state.get("state") or "")
         state = DECAID_STATE_MAP.get(raw, raw)
         details: dict[str, Any] = {
@@ -387,13 +458,12 @@ class DecaidBackend(Backend):
                     "espresso_temperature_mix": snapshot.get("mixTemperature"),
                 }
             )
+            if self._scale is not None:
+                details["espresso_weight"] = self._scale.get("weight")
+                details["espresso_flow_weight"] = self._scale.get("weightFlow")
         else:
             self._shot_started = None
-        if state not in _BUSY_STATES or not self._extras:
-            await self._read_extras()
-        if self.machine == MachineInfo():
-            await self._read_machine()
-        return {**self._extras, **details}
+        return details
 
     async def _read_extras(self) -> None:
         """Water level, active profile and coffee, and the tablet's battery."""
@@ -404,24 +474,100 @@ class DecaidBackend(Backend):
         except DecentError as err:
             LOGGER.debug("Could not read Decaid's water levels: %s", err)
         try:
-            workflow = await self.client.get_workflow()
-            profile = workflow.get("profile") or {}
-            context = workflow.get("context") or {}
-            extras["profile"] = workflow.get("profileHash")
-            extras["profile_title"] = profile.get("title")
-            extras["bean_brand"] = context.get("coffeeRoaster")
-            extras["bean_type"] = context.get("coffeeName")
+            extras.update(_workflow_extras(await self.client.get_workflow()))
         except DecentError as err:
             LOGGER.debug("Could not read Decaid's workflow: %s", err)
         try:
-            charging = (await self.client.get_settings()).get("chargingState") or {}
-            if "batteryPercent" in charging:
-                extras["battery_percent"] = charging["batteryPercent"]
-            if "usbChargerOn" in charging:
-                extras["charger_on"] = 1 if charging["usbChargerOn"] else 0
+            settings = await self.client.get_settings()
+            extras.update(_charging_extras(settings.get("chargingState")))
         except DecentError as err:
             LOGGER.debug("Could not read Decaid's settings: %s", err)
         self._extras = extras
+
+    # Live feeds ----------------------------------------------------------
+
+    @property
+    def push_channels(self) -> tuple[str, ...]:
+        """Decaid's live feeds that the integration follows."""
+        return PUSH_CHANNELS
+
+    async def listen(
+        self,
+        channel: str,
+        on_push: Callable[[str], None],
+        on_connected: Callable[[str, bool], None],
+    ) -> None:
+        """Follow one of Decaid's feeds until cancelled."""
+
+        def _on_frame(channel: str, data: Any) -> None:
+            if isinstance(data, dict) and (kind := self._apply_push(channel, data)):
+                on_push(kind)
+
+        def _on_connected(channel: str, connected: bool) -> None:
+            if not connected and channel == "scale/snapshot":
+                self._scale = None
+            if not connected and channel == "machine/snapshot":
+                self._pushed = None
+            on_connected(channel, connected)
+
+        await self.client.listen(channel, _on_frame, _on_connected)
+
+    def pushed_details(self) -> dict[str, Any] | None:
+        """The newest pushed machine frame, with the values read less often."""
+        if self._pushed is None:
+            return None
+        return {**self._extras, **self._pushed}
+
+    def _apply_push(self, channel: str, data: dict[str, Any]) -> str | None:
+        """Keep a pushed frame's values; return what kind of change it was.
+
+        ``machine`` (a machine frame), ``scale`` (a weight), ``extras`` (water,
+        profile or battery changed) or ``shot`` (Decaid finished a shot).
+        """
+        if channel == "machine/snapshot":
+            if not isinstance(data.get("state"), dict):
+                return None
+            self._pushed = self._snapshot_details(data)
+            return PUSH_MACHINE
+        if channel == "scale/snapshot":
+            if "status" in data:
+                if data["status"] != "connected":
+                    self._scale = None
+                return None
+            self._scale = data
+            if self._pushed is not None:
+                self._pushed["espresso_weight"] = data.get("weight")
+                self._pushed["espresso_flow_weight"] = data.get("weightFlow")
+            return PUSH_SCALE
+        if channel == "machine/shotState":
+            decision = data.get("decision") or {}
+            if data.get("state") == "finished" or decision.get("kind") in ("finalize", "terminal"):
+                return PUSH_SHOT
+            return None
+        extras: dict[str, Any] = {}
+        if channel == "machine/waterLevels":
+            if "currentLevel" not in data:
+                return None
+            extras["water_level_ml"] = water_ml(data.get("currentLevel"))
+        elif channel == "devices":
+            extras = _charging_extras(data.get("charging"))
+        elif channel == "app/events":
+            payload = data.get("data") or {}
+            if data.get("event") not in ("workflow.snapshot", "workflow.updated") or not isinstance(
+                payload.get("workflow"), dict
+            ):
+                return None
+            revision = payload.get("revision")
+            if isinstance(revision, int):
+                if data["event"] == "workflow.updated" and revision <= self._workflow_revision:
+                    return None
+                self._workflow_revision = revision
+            extras = _workflow_extras(payload["workflow"])
+        changed = {k: v for k, v in extras.items() if self._extras.get(k) != v}
+        if not changed:
+            return None
+        self._extras.update(changed)
+        return PUSH_EXTRAS
 
     async def set_active(self, active: bool) -> None:
         """PUT /api/v1/machine/state/idle (wake) or /sleeping."""

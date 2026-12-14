@@ -9,6 +9,7 @@ in the app's repository.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import json
 import re
 from typing import Any
@@ -17,12 +18,17 @@ from urllib.parse import quote
 import aiohttp
 
 from .api import DecentApiError, DecentConnectionError, describe_error
-from .const import DEFAULT_DECAID_PORT
+from .const import DEFAULT_DECAID_PORT, LOGGER
 
 DEFAULT_TIMEOUT = 10
 LONG_TIMEOUT = 30
 # Shot IDs: UUIDs for Decaid's own shots, "de1app-<clock>" for imported ones.
 DECAID_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,99}$")
+# WebSocket feeds (ws/v1/...): pinged so a vanished tablet is noticed, and
+# reopened after a growing pause when they drop.
+WS_HEARTBEAT = 30
+WS_RETRY_MIN = 5
+WS_RETRY_MAX = 300
 
 
 class DecaidClient:
@@ -163,3 +169,37 @@ class DecaidClient:
         if not DECAID_ID_RE.match(shot_id):
             raise ValueError(f"Invalid shot ID: {shot_id!r}")
         return await self._object(f"/api/v1/shots/{quote(shot_id, safe='')}", timeout=LONG_TIMEOUT)
+
+    # Live feeds ----------------------------------------------------------
+
+    async def listen(
+        self,
+        channel: str,
+        on_frame: Callable[[str, Any], None],
+        on_connected: Callable[[str, bool], None],
+    ) -> None:
+        """Follow the ws/v1/{channel} feed until cancelled, reopening it when it drops.
+
+        ``on_frame(channel, data)`` gets each JSON frame, and
+        ``on_connected(channel, connected)`` each change of connection.
+        """
+        url = f"ws://{self._host}:{self._port}/ws/v1/{channel}"
+        retry = WS_RETRY_MIN
+        while True:
+            try:
+                async with self._session.ws_connect(url, heartbeat=WS_HEARTBEAT) as ws:
+                    on_connected(channel, True)
+                    retry = WS_RETRY_MIN
+                    async for msg in ws:
+                        if msg.type is not aiohttp.WSMsgType.TEXT:
+                            continue
+                        try:
+                            data = json.loads(msg.data)
+                        except ValueError:
+                            continue
+                        on_frame(channel, data)
+            except (aiohttp.ClientError, TimeoutError, OSError) as err:
+                LOGGER.debug("Decaid feed %s failed: %s", channel, describe_error(err))
+            on_connected(channel, False)
+            await asyncio.sleep(retry)
+            retry = min(retry * 2, WS_RETRY_MAX)

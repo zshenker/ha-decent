@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import traceback
+from typing import Any
+from unittest.mock import patch
 
 import aiohttp
+from aiohttp import web
 from multidict import CIMultiDict, CIMultiDictProxy
 import pytest
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
@@ -24,8 +29,13 @@ from custom_components.decent_de1.models import (
     parse_profile,
     parse_shot,
 )
-from custom_components.decent_de1.visualizer import VisualizerClient, VisualizerError
+from custom_components.decent_de1.visualizer import (
+    VisualizerAuthError,
+    VisualizerClient,
+    VisualizerError,
+)
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .conftest import load_shot
@@ -245,3 +255,71 @@ async def test_decaid_errors(hass: HomeAssistant, aioclient_mock: AiohttpClientM
     assert str(info.value) == (
         "Error talking to Decaid at http://192.0.2.10:8080: ClientConnectionError"
     )
+
+
+async def test_decaid_listen_reopens_feed(socket_enabled: None) -> None:
+    """A feed passes on JSON frames, skips others, and is reopened when it drops."""
+    opened = 0
+
+    async def feed(request: web.Request) -> web.WebSocketResponse:
+        nonlocal opened
+        opened += 1
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_str(json.dumps({"n": opened}))
+        await ws.send_str("not json")
+        await ws.close()
+        return ws
+
+    app = web.Application()
+    app.router.add_get("/ws/v1/machine/snapshot", feed)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    frames: list[Any] = []
+    changes: list[bool] = []
+    try:
+        async with aiohttp.ClientSession() as session:
+            client = DecaidClient(session, "127.0.0.1", port)
+            with patch("custom_components.decent_de1.decaid.WS_RETRY_MIN", 0.01):
+                task = asyncio.create_task(
+                    client.listen(
+                        "machine/snapshot",
+                        lambda _ch, data: frames.append(data),
+                        lambda _ch, up: changes.append(up),
+                    )
+                )
+                async with asyncio.timeout(5):
+                    while len(frames) < 2:
+                        await asyncio.sleep(0.01)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+    finally:
+        await runner.cleanup()
+    assert frames[:2] == [{"n": 1}, {"n": 2}]
+    assert changes[:4] == [True, False, True, False]
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ConfigEntryAuthFailed("refresh token revoked"), VisualizerAuthError),
+        (ConfigEntryNotReady("token endpoint down"), VisualizerError),
+        (aiohttp.ClientConnectionError("no route"), VisualizerError),
+    ],
+)
+async def test_visualizer_token_renewal_fails(
+    hass: HomeAssistant, error: Exception, expected: type[Exception]
+) -> None:
+    """A failed OAuth token renewal is a Visualizer error, not an unhandled one."""
+
+    async def _header() -> str:
+        raise error
+
+    client = VisualizerClient(async_get_clientsession(hass), _header)
+    with pytest.raises(expected) as caught:
+        await client.me()
+    assert caught.value.__cause__ is None

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+import asyncio
+from collections.abc import Callable, Generator
 import copy
 from datetime import timedelta
 from typing import Any
@@ -131,6 +132,34 @@ class FakeDecaid:
         ]
         self.fail: Exception | None = None
         self.calls: list[tuple[str, Any]] = []
+        # Live feeds stay shut unless a test opens them (an open feed never
+        # ends, which would stall waiting for background tasks).
+        self.live = False
+        # Open live feeds: channel -> (on_frame, on_connected).
+        self.feeds: dict[str, tuple[Callable[[str, Any], None], Callable[[str, bool], None]]] = {}
+
+    async def listen(
+        self,
+        channel: str,
+        on_frame: Callable[[str, Any], None],
+        on_connected: Callable[[str, bool], None],
+    ) -> None:
+        if not self.live:
+            return
+        self.feeds[channel] = (on_frame, on_connected)
+        on_connected(channel, True)
+        try:
+            await asyncio.Event().wait()  # until the entry unloads
+        finally:
+            self.feeds.pop(channel, None)
+
+    def push(self, channel: str, data: dict[str, Any]) -> None:
+        """Send a frame on an open feed."""
+        self.feeds[channel][0](channel, copy.deepcopy(data))
+
+    def drop(self, channel: str) -> None:
+        """Close a feed (it stays closed)."""
+        self.feeds.pop(channel)[1](channel, False)
 
     def _check(self) -> None:
         if self.fail:
@@ -521,3 +550,107 @@ def test_parse_decaid_list_item() -> None:
 
 
 __all__ = ["STATE_UNAVAILABLE", "STATE_UNKNOWN"]
+
+
+async def test_live_feeds(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Decaid's feeds show changes as they happen, at a limited rate."""
+    decaid.live = True
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = config_entry.runtime_data
+    assert set(decaid.feeds) == {
+        "machine/snapshot",
+        "machine/shotState",
+        "machine/waterLevels",
+        "scale/snapshot",
+        "app/events",
+        "devices",
+    }
+    assert coordinator.push_connected
+
+    async def settle(seconds: float = 0) -> None:
+        if seconds:
+            freezer.tick(timedelta(seconds=seconds))
+            async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    # Asleep, the machine's frames (several a second) change nothing.
+    decaid.push("machine/snapshot", {**ASLEEP, "groupTemperature": 30.0})
+    await settle()
+    assert _state(hass, "sensor.decent_de1_state") == "sleep"
+
+    # Water, battery and the workflow: shown at once, then at most every 30 s.
+    decaid.push("machine/waterLevels", {"currentLevel": 20.0, "refillLevel": 15.0})
+    await settle()
+    water = _state(hass, "sensor.decent_de1_water_level")
+    assert water != "1172"
+    decaid.push("devices", {"charging": {"batteryPercent": 47, "usbChargerOn": True}})
+    await settle()
+    assert _state(hass, "sensor.decent_de1_tablet_battery") == "48"  # not yet
+    await settle(31)
+    decaid.push(
+        "app/events",
+        {
+            "version": 1,
+            "event": "workflow.updated",
+            "data": {
+                "revision": 5,
+                "workflow": {
+                    "profileHash": "profile:1234567890abcdef1234",
+                    "profile": _profile("Gentle and sweet"),
+                    "context": {"coffeeName": "Other Coffee", "coffeeRoaster": "Test Roaster"},
+                },
+            },
+        },
+    )
+    await settle()
+    assert _state(hass, "sensor.decent_de1_tablet_battery") == "47"
+    assert _state(hass, "select.decent_de1_profile") == "Gentle and sweet"
+
+    # A new state is read at once, without waiting for the next poll.
+    decaid.state = copy.deepcopy(POURING)
+    decaid.push("machine/snapshot", POURING)
+    await settle()
+    assert _state(hass, "sensor.decent_de1_state") == "espresso"
+    assert _state(hass, "sensor.decent_de1_shot_pressure") == "8.73"
+
+    # Live values: at most one update a second.
+    decaid.push("scale/snapshot", {"status": "connected"})
+    decaid.push("scale/snapshot", {"weight": 12.3, "weightFlow": 1.9})
+    decaid.push("machine/snapshot", {**POURING, "pressure": 9.1})
+    await settle()
+    assert _state(hass, "sensor.decent_de1_shot_weight") == "12.3"
+    assert _state(hass, "sensor.decent_de1_shot_pressure") == "8.73"
+    await settle(1)
+    decaid.push("scale/snapshot", {"weight": 20.5, "weightFlow": 2.1})
+    await settle()
+    assert _state(hass, "sensor.decent_de1_shot_weight") == "20.5"
+    assert _state(hass, "sensor.decent_de1_shot_pressure") == "9.1"
+
+    # The shot ends; Decaid saves it a little later and says so.
+    decaid.state = copy.deepcopy(HEATING)
+    decaid.push("machine/snapshot", HEATING)
+    await settle()
+    assert _state(hass, "sensor.decent_de1_state") == "idle"
+    decaid.shots.insert(
+        0, _shot("uuid-3", "2026-12-14T09:10:00-07:00", yield_g=40.2, measurements=True)
+    )
+    await settle(11)  # past the refresh cooldown
+    decaid.push(
+        "machine/shotState",
+        {"event": "decision", "state": "finished", "shotId": "uuid-3", "decision": None},
+    )
+    await settle(11)
+    event = hass.states.get("event.decent_de1_shot")
+    assert event.attributes["event_type"] == "shot_completed"
+    assert event.attributes["shot_id"] == "uuid-3"
+
+    # A feed that drops is noticed (polling carries on).
+    decaid.drop("machine/snapshot")
+    assert not coordinator.push_connected

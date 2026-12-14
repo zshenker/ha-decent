@@ -20,6 +20,7 @@ import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import config_entry_oauth2_flow
 
 from .api import describe_error
@@ -60,7 +61,15 @@ class VisualizerClient:
         self._auth_header = auth_header
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        authorization = await self._auth_header()
+        try:
+            authorization = await self._auth_header()
+        except ConfigEntryAuthFailed:
+            # Visualizer refused to renew the sign-in (OAuth).
+            raise VisualizerAuthError("Visualizer refused to renew the sign-in") from None
+        except (HomeAssistantError, aiohttp.ClientError) as err:
+            raise VisualizerError(
+                f"Could not renew the Visualizer sign-in: {describe_error(err)}"
+            ) from None
         try:
             async with asyncio.timeout(TIMEOUT):
                 async with self._session.get(

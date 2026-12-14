@@ -56,7 +56,12 @@ from .models import (
     parse_time,
     summary_row,
 )
-from .visualizer import VisualizerError, loaded_visualizer
+from .visualizer import (
+    VisualizerAuthError,
+    VisualizerError,
+    async_visualizer_auth_failed,
+    loaded_visualizer,
+)
 
 type DecentConfigEntry = ConfigEntry[DecentCoordinator]
 
@@ -509,6 +514,9 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         for rows in days.values():
             try:
                 items = await client.shots_on_day_of(rows[0][1])
+            except VisualizerAuthError:
+                async_visualizer_auth_failed(self.hass, client)
+                break
             except VisualizerError as err:
                 LOGGER.debug("Visualizer lookup for recent brews failed: %s", err)
                 break
@@ -550,6 +558,10 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             return
         try:
             shot_id = await client.find_shot(summary.time.timestamp())
+        except VisualizerAuthError:
+            # Signing in again reloads the account, which links this shot then.
+            async_visualizer_auth_failed(self.hass, client)
+            return
         except VisualizerError as err:
             LOGGER.debug("Visualizer lookup for %s failed: %s", summary.shot_id, err)
             shot_id = None

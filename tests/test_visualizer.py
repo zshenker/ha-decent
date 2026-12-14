@@ -310,3 +310,39 @@ async def test_visualizer_added_later_links_without_reload(
     assert linked.state == "v-1"
     assert linked.attributes["url"] == "https://visualizer.coffee/shots/v-1"
     assert hass.states.get("event.decent_de1_shot").state == "unknown"
+
+
+async def test_rejected_while_running_starts_reauth(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    password_entry: MockConfigEntry,
+    tablet: FakeTablet,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A password changed after startup asks for the new one right away."""
+    aioclient_mock.get(f"{VISUALIZER_API}/me", json={"id": "u-1", "name": "Zac"})
+    aioclient_mock.get(
+        f"{VISUALIZER_API}/shots",
+        params={"start_date": "2026-12-04", "items": 100},
+        status=401,
+    )
+    password_entry.add_to_hass(hass)
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert password_entry.state is ConfigEntryState.LOADED
+    (flow,) = hass.config_entries.flow.async_progress()
+    assert flow["step_id"] == "reauth_visualizer_password"
+    assert flow["context"]["entry_id"] == password_entry.entry_id
+
+    # The current shot's lookup is rejected too: still one flow, and no retries.
+    freezer.tick(timedelta(seconds=31))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(hass.config_entries.flow.async_progress()) == 1
+    calls = aioclient_mock.call_count
+    freezer.tick(timedelta(minutes=20))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert aioclient_mock.call_count == calls

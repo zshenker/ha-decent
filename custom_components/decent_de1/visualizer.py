@@ -160,3 +160,12 @@ def loaded_visualizer(hass: HomeAssistant) -> VisualizerClient | None:
         ):
             return entry.runtime_data
     return None
+
+
+@callback
+def async_visualizer_auth_failed(hass: HomeAssistant, client: VisualizerClient) -> None:
+    """Visualizer rejected the sign-in while running: ask for it again now."""
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        if is_visualizer_entry(entry) and getattr(entry, "runtime_data", None) is client:
+            # Does nothing if a reauth flow for the entry is already open.
+            entry.async_start_reauth(hass)

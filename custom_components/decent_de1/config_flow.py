@@ -28,14 +28,17 @@ from .const import (
     CONF_DECAID_PORT,
     CONF_ENTRY_TYPE,
     CONF_IDLE_INTERVAL,
+    CONF_LIVE_INTERVAL,
     CONF_SLEEP_INTERVAL,
     DEFAULT_DECAID_PORT,
     DEFAULT_IDLE_INTERVAL,
+    DEFAULT_LIVE_INTERVAL,
     DEFAULT_NAME,
     DEFAULT_PORT,
     DEFAULT_SLEEP_INTERVAL,
     DOMAIN,
     ENTRY_TYPE_VISUALIZER,
+    LIVE_INTERVAL_OPTIONS,
     LOGGER,
     VISUALIZER_SCOPE,
 )
@@ -323,11 +326,12 @@ class DecentConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domai
 
 
 class DecentOptionsFlow(OptionsFlow):
-    """Polling intervals."""
+    """Polling intervals and the live update rate."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manage the options."""
         if user_input is not None:
+            user_input[CONF_LIVE_INTERVAL] = int(user_input[CONF_LIVE_INTERVAL])
             return self.async_create_entry(data=user_input)
         options = self.config_entry.options
         return self.async_show_form(
@@ -356,6 +360,16 @@ class DecentOptionsFlow(OptionsFlow):
                             step=5,
                             unit_of_measurement="s",
                             mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_LIVE_INTERVAL,
+                        default=str(options.get(CONF_LIVE_INTERVAL, DEFAULT_LIVE_INTERVAL)),
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=list(LIVE_INTERVAL_OPTIONS),
+                            translation_key=CONF_LIVE_INTERVAL,
+                            mode=selector.SelectSelectorMode.DROPDOWN,
                         )
                     ),
                 }

@@ -9,6 +9,7 @@ from custom_components.decent_de1.const import (
     CONF_AUTH_KEY,
     CONF_DECAID_PORT,
     CONF_IDLE_INTERVAL,
+    CONF_LIVE_INTERVAL,
     CONF_SLEEP_INTERVAL,
     DOMAIN,
 )
@@ -114,12 +115,17 @@ async def test_reauth(
 
 
 async def test_options(hass: HomeAssistant, setup_integration: MockConfigEntry) -> None:
-    """Polling intervals can be changed."""
+    """Polling intervals and the live update rate can be changed."""
     result = await hass.config_entries.options.async_init(setup_integration.entry_id)
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_SLEEP_INTERVAL: 120, CONF_IDLE_INTERVAL: 30}
+        result["flow_id"],
+        {CONF_SLEEP_INTERVAL: 120, CONF_IDLE_INTERVAL: 30, CONF_LIVE_INTERVAL: "2"},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert setup_integration.options == {CONF_SLEEP_INTERVAL: 120, CONF_IDLE_INTERVAL: 30}
+    assert setup_integration.options == {
+        CONF_SLEEP_INTERVAL: 120,
+        CONF_IDLE_INTERVAL: 30,
+        CONF_LIVE_INTERVAL: 2,
+    }
     assert setup_integration.runtime_data.update_interval.total_seconds() == 120

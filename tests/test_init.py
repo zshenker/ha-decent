@@ -91,11 +91,12 @@ async def test_idle_espresso_and_new_shot(
     assert hass.states.get("sensor.decent_de1_shot_time").state == "12.4"
     # Asleep-only values keep their last value while brewing.
     assert hass.states.get("sensor.decent_de1_water_level").state == "1210"
-    assert setup_integration.runtime_data.update_interval == timedelta(seconds=2)
+    # While brewing it polls at the live update rate (5 s by default).
+    assert setup_integration.runtime_data.update_interval == timedelta(seconds=5)
 
     # Shot ends; the file appears a little later.
     tablet.details = dict(IDLE_DETAILS)
-    await _tick(hass, freezer, 3)
+    await _tick(hass, freezer, 5)
     assert hass.states.get("sensor.decent_de1_shot_pressure").state == STATE_UNKNOWN
     assert hass.states.get("event.decent_de1_shot").state == STATE_UNKNOWN
 

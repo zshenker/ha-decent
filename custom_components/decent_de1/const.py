@@ -15,6 +15,7 @@ CONF_AUTH_KEY: Final = "auth_key"
 CONF_DECAID_PORT: Final = "decaid_port"
 CONF_SLEEP_INTERVAL: Final = "sleep_interval"
 CONF_IDLE_INTERVAL: Final = "idle_interval"
+CONF_LIVE_INTERVAL: Final = "live_interval"
 
 # The tablet runs one of two apps: Decaid (Decent's newer app, REST API on
 # 8080) or the DE1 app with the Advanced REST API plugin (8888).
@@ -30,7 +31,10 @@ APP_SWITCH_CHECK_INTERVAL: Final = 60  # seconds
 DEFAULT_SLEEP_INTERVAL: Final = 60  # seconds, machine asleep
 DEFAULT_IDLE_INTERVAL: Final = 15  # seconds, machine awake and idle
 ACTIVE_INTERVAL: Final = 2  # seconds, brewing / steaming / water / flush
-LIVE_PUSH_INTERVAL: Final = 1  # seconds, at most, between pushed live shot values
+# Seconds between live shot values (0: none). 5 s keeps database writes low
+# (Home Assistant on an SD card) while a shot is still easy to follow.
+DEFAULT_LIVE_INTERVAL: Final = 5
+LIVE_INTERVAL_OPTIONS: Final = ("1", "2", "5", "10", "0")
 EXTRAS_PUSH_INTERVAL: Final = 30  # seconds, at most, between pushed water/profile/battery
 # After a wake or sleep command, the switch shows the requested state until the
 # machine reports it, or this many seconds pass.

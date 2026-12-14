@@ -561,6 +561,7 @@ async def test_live_feeds(
     """Decaid's feeds show changes as they happen, at a limited rate."""
     decaid.live = True
     config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(config_entry, options={"live_interval": 1})
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
     coordinator = config_entry.runtime_data
@@ -620,7 +621,7 @@ async def test_live_feeds(
     assert _state(hass, "sensor.decent_de1_state") == "espresso"
     assert _state(hass, "sensor.decent_de1_shot_pressure") == "8.73"
 
-    # Live values: at most one update a second.
+    # Live values: at most one update a second (the fastest live update rate).
     decaid.push("scale/snapshot", {"status": "connected"})
     decaid.push("scale/snapshot", {"weight": 12.3, "weightFlow": 1.9})
     decaid.push("machine/snapshot", {**POURING, "pressure": 9.1})
@@ -651,6 +652,15 @@ async def test_live_feeds(
     assert event.attributes["event_type"] == "shot_completed"
     assert event.attributes["shot_id"] == "uuid-3"
 
+    # With live values off, none are shown during a shot.
+    hass.config_entries.async_update_entry(config_entry, options={"live_interval": 0})
+    await hass.async_block_till_done()  # the entry reloads
+    decaid.state = copy.deepcopy(POURING)
+    decaid.push("machine/snapshot", POURING)
+    await settle(11)
+    assert _state(hass, "sensor.decent_de1_state") == "espresso"
+    assert _state(hass, "sensor.decent_de1_shot_pressure") == STATE_UNKNOWN
+
     # A feed that drops is noticed (polling carries on).
     decaid.drop("machine/snapshot")
-    assert not coordinator.push_connected
+    assert not config_entry.runtime_data.push_connected

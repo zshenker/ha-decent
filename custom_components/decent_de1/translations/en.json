@@ -109,15 +109,17 @@
   "options": {
     "step": {
       "init": {
-        "title": "Polling",
-        "description": "How often to ask the tablet for updates. While a shot, steam or hot water is running it is asked every 2 seconds.",
+        "title": "Updates",
+        "description": "How often Home Assistant updates from the tablet.",
         "data": {
           "sleep_interval": "While asleep",
-          "idle_interval": "While awake and idle"
+          "idle_interval": "While awake and idle",
+          "live_interval": "Live shot values"
         },
         "data_description": {
           "sleep_interval": "Also how quickly Home Assistant notices the machine was woken from the tablet.",
-          "idle_interval": "Shorter gives smoother temperature history, but writes more to the database."
+          "idle_interval": "Shorter gives smoother temperature history, but writes more to the database.",
+          "live_interval": "How often the live shot sensors (pressure, flow, weight, ...) update while a shot is pulling. More often gives smoother graphs but writes more to Home Assistant's database, which matters if it runs from an SD card."
         }
       }
     }
@@ -442,6 +444,17 @@
           "name": "Shot ID",
           "description": "The last shot included in the count. Defaults to the newest shot."
         }
+      }
+    }
+  },
+  "selector": {
+    "live_interval": {
+      "options": {
+        "1": "Every second",
+        "2": "Every 2 seconds",
+        "5": "Every 5 seconds (default)",
+        "10": "Every 10 seconds",
+        "0": "Off (only after the shot)"
       }
     }
   }

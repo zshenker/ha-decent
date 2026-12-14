@@ -206,7 +206,7 @@ async def test_links_shots(
     shot = load_shot()
     shot["timestamp"] = shot["clock"] = str(NEW_CLOCK)
     tablet.shots["20261205T060000"] = shot
-    freezer.tick(timedelta(seconds=3))
+    freezer.tick(timedelta(seconds=5))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get("event.decent_de1_shot").attributes["event_type"] == "shot_completed"

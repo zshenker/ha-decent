@@ -33,8 +33,10 @@ from .const import (
     ACTIVE_INTERVAL,
     APP_SWITCH_CHECK_INTERVAL,
     CONF_IDLE_INTERVAL,
+    CONF_LIVE_INTERVAL,
     CONF_SLEEP_INTERVAL,
     DEFAULT_IDLE_INTERVAL,
+    DEFAULT_LIVE_INTERVAL,
     DEFAULT_SLEEP_INTERVAL,
     DOMAIN,
     EVENT_SHOT_COMPLETED,
@@ -42,7 +44,6 @@ from .const import (
     EXTRAS_PUSH_INTERVAL,
     IDLE_STATES,
     LIVE_KEYS,
-    LIVE_PUSH_INTERVAL,
     LOGGER,
     MAX_BREW_FETCH,
     POWER_CONFIRM_TIMEOUT,
@@ -198,14 +199,22 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
     def _sleep_interval(entry: ConfigEntry) -> int:
         return int(entry.options.get(CONF_SLEEP_INTERVAL, DEFAULT_SLEEP_INTERVAL))
 
+    @staticmethod
+    def _live_interval(entry: ConfigEntry) -> int:
+        """Seconds between live shot values; 0 for none."""
+        return int(entry.options.get(CONF_LIVE_INTERVAL, DEFAULT_LIVE_INTERVAL))
+
     def _interval_for(self, state: str) -> timedelta:
+        idle = self._idle_interval(self.config_entry)
+        live = self._live_interval(self.config_entry)
         if state in SLEEP_STATES:
             seconds = self._sleep_interval(self.config_entry)
         elif state in IDLE_STATES or self.push_connected:
             # With the machine feed open, changes arrive as they happen.
-            seconds = self._idle_interval(self.config_entry)
+            seconds = idle
         else:
-            seconds = ACTIVE_INTERVAL
+            # Brewing, steaming, ...: as often as live values are wanted.
+            seconds = min(max(ACTIVE_INTERVAL, live), idle) if live else idle
         return timedelta(seconds=seconds)
 
     # Shot listeners ------------------------------------------------------
@@ -314,7 +323,7 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
     def _make_data(self, details: dict[str, Any]) -> DecentData:
         state = str(details.get("state") or "")
         live: dict[str, float | None] = {}
-        if state in SHOT_STATES:
+        if state in SHOT_STATES and self._live_interval(self.config_entry):
             live = {key: last_number(details.get(key)) for key in LIVE_KEYS}
         return DecentData(
             state=state,
@@ -359,8 +368,8 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         """A feed changed something: show it, without flooding the recorder.
 
         A new machine state is checked with a full refresh (which also looks
-        for a finished shot). Live shot values are shown at most once a
-        second, other values (water, profile, battery) at most every 30 s.
+        for a finished shot). Live shot values are shown at most at the
+        live update rate (an option), other values (water, profile, battery) at most every 30 s.
         """
         if self.data is None or (details := self.backend.pushed_details()) is None:
             return
@@ -377,7 +386,8 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         elif state != self.data.state:
             return  # that refresh hasn't finished yet
         elif kind in (PUSH_MACHINE, PUSH_SCALE) and state in SHOT_STATES:
-            if now - self._last_live_push >= LIVE_PUSH_INTERVAL:
+            live = self._live_interval(self.config_entry)
+            if live and now - self._last_live_push >= live:
                 self._last_live_push = now
                 self.async_set_updated_data(self._make_data(details))
         elif (

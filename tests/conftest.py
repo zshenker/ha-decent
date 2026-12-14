@@ -146,13 +146,27 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Enable custom integrations."""
 
 
+class NoDecaid:
+    """Decaid isn't running: every request fails to connect."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.host = "192.0.2.10"
+        self.base_url = "http://192.0.2.10:8080"
+
+    def __getattr__(self, name: str) -> Any:
+        async def _fail(*args: Any, **kwargs: Any) -> Any:
+            raise DecentConnectionError("Decaid is not running")
+
+        return _fail
+
+
 @pytest.fixture
 def tablet() -> Generator[FakeTablet]:
-    """Patch the client everywhere with one fake tablet."""
+    """The tablet runs the DE1 app (a fake one); Decaid isn't running."""
     fake = FakeTablet()
     with (
-        patch("custom_components.decent_de1.DecentClient", return_value=fake),
-        patch("custom_components.decent_de1.config_flow.DecentClient", return_value=fake),
+        patch("custom_components.decent_de1.backend.DecentClient", return_value=fake),
+        patch("custom_components.decent_de1.backend.DecaidClient", NoDecaid),
     ):
         yield fake
 

@@ -3,21 +3,16 @@
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_EMAIL, CONF_HOST, CONF_PASSWORD, CONF_PORT, Platform
+from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_entry_oauth2_flow, config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
-from .api import DecentClient
-from .const import (
-    AUTH_METHOD_PASSWORD,
-    CONF_AUTH_KEY,
-    CONF_AUTH_METHOD,
-    DEFAULT_PORT,
-    DOMAIN,
-)
+from .api import DecentAuthError, DecentError
+from .backend import async_connect
+from .const import AUTH_METHOD_PASSWORD, CONF_AUTH_METHOD, DOMAIN, LOGGER
 from .coordinator import DecentConfigEntry, DecentCoordinator
 from .services import async_setup_services
 from .visualizer import (
@@ -53,13 +48,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if is_visualizer_entry(entry):
         return await _async_setup_visualizer(hass, entry)
 
-    client = DecentClient(
-        async_get_clientsession(hass),
-        entry.data[CONF_HOST],
-        entry.data.get(CONF_PORT, DEFAULT_PORT),
-        entry.data.get(CONF_AUTH_KEY),
-    )
-    coordinator = DecentCoordinator(hass, entry, client)
+    try:
+        backend = await async_connect(hass, entry.data)
+    except DecentAuthError as err:
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN, translation_key="invalid_auth"
+        ) from err
+    except DecentError as err:
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="cannot_connect",
+            translation_placeholders={"error": str(err)},
+        ) from None
+    LOGGER.debug("The DE1 tablet runs %s", backend.app_name)
+    coordinator = DecentCoordinator(hass, entry, backend)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
 

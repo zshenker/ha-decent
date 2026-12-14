@@ -7,6 +7,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.decent_de1.api import DecentAuthError, DecentConnectionError
 from custom_components.decent_de1.const import (
     CONF_AUTH_KEY,
+    CONF_DECAID_PORT,
     CONF_IDLE_INTERVAL,
     CONF_SLEEP_INTERVAL,
     DOMAIN,
@@ -38,7 +39,7 @@ async def test_user_flow(hass: HomeAssistant, tablet: FakeTablet) -> None:
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Decent DE1"
-    assert result["data"] == {CONF_HOST: "192.0.2.10", CONF_PORT: 8888}
+    assert result["data"] == {CONF_HOST: "192.0.2.10", CONF_DECAID_PORT: 8080, CONF_PORT: 8888}
 
 
 async def test_user_flow_errors(hass: HomeAssistant, tablet: FakeTablet) -> None:

@@ -5,34 +5,38 @@
         "title": "Change connection",
         "data": {
           "host": "Host",
-          "port": "Port",
+          "decaid_port": "Decaid port",
+          "port": "DE1 app plugin port",
           "auth_key": "Authentication key"
         },
         "data_description": {
           "host": "IP address or host name of the tablet on your DE1.",
-          "port": "Port of the Advanced REST API plugin (8888 unless you changed it).",
-          "auth_key": "Only needed if you turned on authentication in the plugin's settings."
+          "decaid_port": "Port of Decaid's API (8080 unless you changed it). Used when the tablet runs Decaid.",
+          "port": "Port of the DE1 app's Advanced REST API plugin (8888 unless you changed it). Used when the tablet runs the DE1 app.",
+          "auth_key": "DE1 app only: needed if you turned on authentication in the plugin's settings."
         }
       },
       "reauth_confirm": {
         "title": "Authentication key rejected",
-        "description": "The tablet rejected the authentication key. Enter the key set in the plugin's settings, or leave it empty if authentication is off.",
+        "description": "The DE1 app's REST plugin rejected the authentication key. Enter the key set in the plugin's settings, or leave it empty if authentication is off.",
         "data": {
           "auth_key": "Authentication key"
         }
       },
       "de1": {
         "title": "Connect to your DE1",
-        "description": "Needs the Advanced REST API extension running in the DE1 app on the machine's tablet.",
+        "description": "Works with either app on the machine's tablet: Decaid, or the DE1 app with its Advanced REST API extension. The integration finds out which one is running, and follows if you switch.",
         "data": {
           "host": "Host",
-          "port": "Port",
+          "decaid_port": "Decaid port",
+          "port": "DE1 app plugin port",
           "auth_key": "Authentication key"
         },
         "data_description": {
           "host": "IP address or host name of the tablet on your DE1.",
-          "port": "Port of the Advanced REST API plugin (8888 unless you changed it).",
-          "auth_key": "Only needed if you turned on authentication in the plugin's settings."
+          "decaid_port": "Port of Decaid's API (8080 unless you changed it). Used when the tablet runs Decaid.",
+          "port": "Port of the DE1 app's Advanced REST API plugin (8888 unless you changed it). Used when the tablet runs the DE1 app.",
+          "auth_key": "DE1 app only: needed if you turned on authentication in the plugin's settings."
         }
       },
       "user": {
@@ -77,7 +81,7 @@
       }
     },
     "error": {
-      "cannot_connect": "Could not reach the tablet. Check the address, that the DE1 app is open and that the Advanced REST API extension is enabled.",
+      "cannot_connect": "Could not reach the tablet. Check the address, and that Decaid is open, or the DE1 app is open with its Advanced REST API extension enabled.",
       "invalid_auth": "The DE1 tablet or Visualizer rejected the credentials.",
       "unknown": "Unexpected error."
     },
@@ -316,12 +320,15 @@
     },
     "shot_not_found": {
       "message": "Shot {shot_id} was not found, or has no JSON copy on the tablet."
+    },
+    "not_supported": {
+      "message": "{action} isn't available while the tablet runs {app}."
     }
   },
   "services": {
     "list_profiles": {
       "name": "List profiles",
-      "description": "Returns every profile on the tablet, with its title and whether it is active.",
+      "description": "Returns every profile on the tablet, with its ID, title and whether it is active.",
       "fields": {
         "config_entry_id": {
           "name": "Machine",
@@ -331,25 +338,25 @@
     },
     "get_profile": {
       "name": "Get profile",
-      "description": "Returns one profile's title and, optionally, its file content.",
+      "description": "Returns one profile's title and, optionally, its content.",
       "fields": {
         "config_entry_id": {
           "name": "Machine",
           "description": "The DE1 to use."
         },
         "filename": {
-          "name": "File name",
-          "description": "Profile file name, such as filter3.tcl."
+          "name": "Profile",
+          "description": "DE1 app: the file name, such as filter3.tcl. Decaid: the profile's ID (from List profiles) or its title."
         },
         "include_content": {
           "name": "Include content",
-          "description": "Also return the profile file itself."
+          "description": "Also return the profile itself (DE1 app: its .tcl file; Decaid: its JSON)."
         }
       }
     },
     "upload_profile": {
       "name": "Upload profile",
-      "description": "Adds a profile to the tablet. A profile with the same file name is overwritten.",
+      "description": "Adds a profile to the tablet (DE1 app only). A profile with the same file name is overwritten.",
       "fields": {
         "config_entry_id": {
           "name": "Machine",
@@ -383,7 +390,7 @@
         },
         "include_metadata": {
           "name": "Include details",
-          "description": "Return beans, grinder, weights and notes for each shot. Needs the SDB extension."
+          "description": "Return beans, grinder, weights and notes for each shot. With the DE1 app this needs the SDB extension."
         }
       }
     },
@@ -397,7 +404,7 @@
         },
         "shot_id": {
           "name": "Shot ID",
-          "description": "The shot's ID, as returned by List shots (YYYYMMDDTHHMMSS)."
+          "description": "The shot's ID, as returned by List shots (DE1 app: YYYYMMDDTHHMMSS; Decaid: a UUID)."
         },
         "include_curves": {
           "name": "Include curves",
@@ -407,7 +414,7 @@
     },
     "plan_next_shot": {
       "name": "Plan next shot",
-      "description": "Copies a past shot's beans, grinder, dose and profile into the next shot. Needs the DYE extension.",
+      "description": "Copies a past shot's beans, grinder, dose and profile into the next shot (DE1 app only). Needs the DYE extension.",
       "fields": {
         "config_entry_id": {
           "name": "Machine",

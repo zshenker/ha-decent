@@ -46,9 +46,7 @@ class DecentProfileSelect(DecentEntity, SelectEntity):
             counts[info.title] = counts.get(info.title, 0) + 1
         labels = {
             (
-                info.title
-                if counts[info.title] == 1
-                else f"{info.title} ({info.filename.removesuffix('.tcl')})"
+                info.title if counts[info.title] == 1 else f"{info.title} ({info.label_hint})"
             ): info.filename
             for info in visible
         }

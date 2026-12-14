@@ -7,7 +7,15 @@ from datetime import UTC, datetime
 import re
 from typing import Any
 
-from .const import NON_BREW_TITLE_PREFIXES, NON_BREW_TYPES
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    NON_BREW_TITLE_PREFIXES,
+    NON_BREW_TYPES,
+    VISUALIZER_SHOT_URL,
+    WATER_MM_OFFSET,
+    WATER_MM_TO_ML,
+)
 
 _TITLE_RE = re.compile(
     r'^profile_title[ \t]+(?:\{(?P<braced>[^\n]*)\}|"(?P<quoted>[^\n]*)"|(?P<bare>[^\n]*?))[ \t]*$',
@@ -50,6 +58,13 @@ class ProfileInfo:
     def slug(self) -> str:
         """Return the app's file-name form of the title."""
         return filename_from_title(self.title)
+
+    @property
+    def label_hint(self) -> str:
+        """Tells profiles with the same title apart in the profile list."""
+        if self.filename.startswith("profile:"):
+            return self.filename.removeprefix("profile:")[:8]
+        return self.filename.removesuffix(".tcl")
 
 
 def parse_profile(filename: str, content: str) -> ProfileInfo:
@@ -269,3 +284,87 @@ def parse_sdb_row(row: dict[str, Any]) -> dict[str, Any]:
         "notes": _text(row.get("espresso_notes")),
         "description": _text(row.get("shot_desc")),
     }
+
+
+def water_ml(mm: Any) -> int | None:
+    """Convert a raw tank height (mm) to millilitres, as the DE1 app does."""
+    height = _float(mm)
+    if height is None:
+        return None
+    index = max(int(height + WATER_MM_OFFSET), 0)
+    return WATER_MM_TO_ML[min(index, len(WATER_MM_TO_ML) - 1)]
+
+
+def parse_time(value: Any) -> datetime | None:
+    """Parse an ISO time; one without a zone is in Home Assistant's time zone."""
+    if not isinstance(value, str) or not value:
+        return None
+    when = dt_util.parse_datetime(value)
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt_util.get_default_time_zone())
+    return dt_util.as_utc(when)
+
+
+def _decaid_curves(measurements: Any) -> tuple[float | None, float | None, float | None]:
+    """Duration, peak pressure and peak flow from a Decaid shot's measurements."""
+    if not isinstance(measurements, list) or not measurements:
+        return None, None, None
+    times: list[datetime] = []
+    pressures: list[Any] = []
+    flows: list[Any] = []
+    for frame in measurements:
+        machine = frame.get("machine") if isinstance(frame, dict) else None
+        if not isinstance(machine, dict):
+            continue
+        if (when := parse_time(machine.get("timestamp"))) is not None:
+            times.append(when)
+        pressures.append(machine.get("pressure"))
+        flows.append(machine.get("flow"))
+    duration = round((times[-1] - times[0]).total_seconds(), 1) if len(times) > 1 else None
+    return duration or None, _peak(pressures), _peak(flows)
+
+
+def parse_decaid_shot(record: dict[str, Any]) -> ShotSummary:
+    """Build a summary from a Decaid shot record (list item or full record).
+
+    Only the full record (GET /api/v1/shots/{id}) has measurements, so the
+    duration and peaks are None for list items.
+    """
+    workflow = record.get("workflow") or {}
+    profile = workflow.get("profile") or {}
+    context = workflow.get("context") or {}
+    notes = record.get("annotations") or {}
+    extras = notes.get("extras") or {}
+
+    dose = _positive(notes.get("actualDoseWeight")) or _positive(context.get("targetDoseWeight"))
+    drink = _positive(notes.get("actualYield"))
+    duration, peak_pressure, peak_flow = _decaid_curves(record.get("measurements"))
+    enjoyment = _positive(notes.get("enjoyment"))
+    visualizer_id = _text(extras.get("visualizerId")) if isinstance(extras, dict) else None
+
+    return ShotSummary(
+        shot_id=str(record.get("id") or ""),
+        time=parse_time(record.get("timestamp")),
+        profile=_text(profile.get("title")),
+        beverage_type=_text(profile.get("beverage_type")),
+        dose=dose,
+        drink_weight=drink,
+        target_weight=_positive(context.get("targetYield"))
+        or _positive(profile.get("target_weight")),
+        duration=duration,
+        ratio=round(drink / dose, 2) if dose and drink else None,
+        # Decaid rates shots 0-10; the DE1 app and Visualizer use 0-100.
+        enjoyment=round(enjoyment * 10, 1) if enjoyment is not None else None,
+        tds=_positive(notes.get("drinkTds")),
+        ey=_positive(notes.get("drinkEy")),
+        peak_pressure=peak_pressure,
+        peak_flow=peak_flow,
+        bean_brand=_text(context.get("coffeeRoaster")),
+        bean_type=_text(context.get("coffeeName")),
+        grinder_model=_text(context.get("grinderModel")),
+        grinder_setting=_text(context.get("grinderSetting")),
+        notes=_text(notes.get("espressoNotes")),
+        visualizer_url=VISUALIZER_SHOT_URL.format(id=visualizer_id) if visualizer_id else None,
+    )

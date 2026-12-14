@@ -18,15 +18,18 @@ from homeassistant.core import callback
 from homeassistant.helpers import config_entry_oauth2_flow, selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import DecentAuthError, DecentClient, DecentError
+from .api import DecentAuthError, DecentError
+from .backend import async_connect
 from .const import (
     AUTH_METHOD_OAUTH,
     AUTH_METHOD_PASSWORD,
     CONF_AUTH_KEY,
     CONF_AUTH_METHOD,
+    CONF_DECAID_PORT,
     CONF_ENTRY_TYPE,
     CONF_IDLE_INTERVAL,
     CONF_SLEEP_INTERVAL,
+    DEFAULT_DECAID_PORT,
     DEFAULT_IDLE_INTERVAL,
     DEFAULT_NAME,
     DEFAULT_PORT,
@@ -50,13 +53,17 @@ _PASSWORD = selector.TextSelector(
 )
 
 
+_PORT_RANGE = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
+
+
 def _connection_schema(defaults: Mapping[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(CONF_HOST, default=defaults.get(CONF_HOST, "")): str,
-            vol.Required(CONF_PORT, default=defaults.get(CONF_PORT, DEFAULT_PORT)): vol.All(
-                vol.Coerce(int), vol.Range(min=1, max=65535)
-            ),
+            vol.Required(
+                CONF_DECAID_PORT, default=defaults.get(CONF_DECAID_PORT, DEFAULT_DECAID_PORT)
+            ): _PORT_RANGE,
+            vol.Required(CONF_PORT, default=defaults.get(CONF_PORT, DEFAULT_PORT)): _PORT_RANGE,
             vol.Optional(
                 CONF_AUTH_KEY,
                 description={"suggested_value": defaults.get(CONF_AUTH_KEY)},
@@ -66,7 +73,7 @@ def _connection_schema(defaults: Mapping[str, Any]) -> vol.Schema:
 
 
 class DecentConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=DOMAIN):
-    """Set up a DE1 (Advanced REST API plugin) or a Visualizer.coffee account."""
+    """Set up a DE1 (Decaid, or the DE1 app's REST plugin) or a Visualizer.coffee account."""
 
     VERSION = 1
     DOMAIN = DOMAIN
@@ -82,15 +89,9 @@ class DecentConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domai
         return {"scope": VISUALIZER_SCOPE}
 
     async def _validate(self, data: Mapping[str, Any]) -> str | None:
-        """Return an error key, or None when the tablet answers."""
-        client = DecentClient(
-            async_get_clientsession(self.hass),
-            data[CONF_HOST],
-            data[CONF_PORT],
-            data.get(CONF_AUTH_KEY),
-        )
+        """Return an error key, or None when Decaid or the DE1 app answers."""
         try:
-            await client.get_status()
+            await async_connect(self.hass, data)
         except DecentAuthError:
             return "invalid_auth"
         except DecentError as err:
@@ -211,9 +212,7 @@ class DecentConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domai
         errors: dict[str, str] = {}
         if user_input is not None:
             user_input[CONF_HOST] = user_input[CONF_HOST].strip()
-            self._async_abort_entries_match(
-                {CONF_HOST: user_input[CONF_HOST], CONF_PORT: user_input[CONF_PORT]}
-            )
+            self._async_abort_entries_match({CONF_HOST: user_input[CONF_HOST]})
             if not (error := await self._validate(user_input)):
                 return self.async_create_entry(title=DEFAULT_NAME, data=user_input)
             errors["base"] = error

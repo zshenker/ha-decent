@@ -1,0 +1,523 @@
+"""Tests for running against Decaid instead of the DE1 app."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+import copy
+from datetime import timedelta
+from typing import Any
+from unittest.mock import patch
+
+from freezegun.api import FrozenDateTimeFactory
+import pytest
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.decent_de1.api import DecentApiError, DecentConnectionError
+from custom_components.decent_de1.const import DOMAIN
+from custom_components.decent_de1.models import parse_decaid_shot, water_ml
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+from .conftest import FakeTablet, NoDecaid
+
+ASLEEP = {
+    "timestamp": "2026-12-14T08:55:39.584153",
+    "state": {"state": "sleeping", "substate": "idle"},
+    "flow": 0.0,
+    "pressure": 0.0,
+    "mixTemperature": 37.87,
+    "groupTemperature": 38.06,
+    "steamTemperature": 96,
+}
+HEATING = {**ASLEEP, "state": {"state": "heating", "substate": "idle"}, "groupTemperature": 80.2}
+POURING = {
+    **ASLEEP,
+    "state": {"state": "espresso", "substate": "pouring"},
+    "pressure": 8.734,
+    "flow": 2.05,
+    "groupTemperature": 92.31,
+    "mixTemperature": 91.02,
+}
+
+
+def _profile(title: str, beverage: str = "espresso") -> dict[str, Any]:
+    return {
+        "title": title,
+        "beverage_type": beverage,
+        "steps": [{"name": "pour"}],
+        "target_volume_count_start": 0,
+        "tank_temperature": 0,
+    }
+
+
+PROFILES = [
+    {"id": "profile:aaaa1111bbbb2222cccc", "profile": _profile("Filter3"), "isDefault": True},
+    {"id": "profile:dddd3333eeee4444ffff", "profile": _profile("Filter3"), "isDefault": False},
+    {"id": "profile:1234567890abcdef1234", "profile": _profile("Gentle and sweet")},
+    {
+        "id": "profile:9999888877776666aaaa",
+        "profile": _profile("Cleaning/Forward Flush", "cleaning"),
+    },
+]
+
+
+def _shot(
+    shot_id: str,
+    timestamp: str,
+    title: str = "Filter3",
+    beverage: str = "espresso",
+    yield_g: float | None = 36.0,
+    measurements: bool = False,
+) -> dict[str, Any]:
+    shot: dict[str, Any] = {
+        "id": shot_id,
+        "timestamp": timestamp,
+        "workflow": {
+            "profile": _profile(title, beverage),
+            "context": {
+                "targetDoseWeight": 18.0,
+                "targetYield": 36.0,
+                "coffeeName": "Test Coffee",
+                "coffeeRoaster": "Test Roaster",
+                "grinderModel": "Test Grinder",
+                "grinderSetting": "1.0",
+            },
+            "machine": {"serialNumber": "12345", "model": "DE1Pro", "firmwareVersion": "1333"},
+        },
+        "annotations": {
+            "actualDoseWeight": 18.0,
+            "actualYield": yield_g,
+            "enjoyment": 8,
+            "drinkTds": 1.38,
+            "extras": {},
+        },
+        "stopReason": "targetWeight",
+    }
+    if measurements:
+        shot["measurements"] = [
+            {"machine": {"timestamp": "2026-12-14T08:05:05.5", "pressure": 0.1, "flow": 0.5}},
+            {"machine": {"timestamp": "2026-12-14T08:05:20.5", "pressure": 9.2, "flow": 2.4}},
+            {"machine": {"timestamp": "2026-12-14T08:05:35.0", "pressure": 6.0, "flow": 2.0}},
+        ]
+    return shot
+
+
+class FakeDecaid:
+    """Stands in for DecaidClient; tests change its attributes."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.host = "192.0.2.10"
+        self.base_url = "http://192.0.2.10:8080"
+        self.state: dict[str, Any] = copy.deepcopy(ASLEEP)
+        self.machine_connected = True
+        self.profiles = copy.deepcopy(PROFILES)
+        self.workflow: dict[str, Any] = {
+            # A skin adjusted the profile, so the hash matches no saved one.
+            "profileHash": "profile:0000000000000000ffff",
+            "profile": _profile("Filter3"),
+            "context": {"coffeeName": "Test Coffee", "coffeeRoaster": "Test Roaster"},
+        }
+        # Newest first, as Decaid lists them.
+        self.shots: list[dict[str, Any]] = [
+            _shot("uuid-2", "2026-12-14T08:05:05.566480-07:00", measurements=True),
+            _shot("uuid-1", "2026-12-13T08:28:51.643367-07:00"),
+            _shot("de1app-1797092760", "2026-12-12T16:26:00.000Z"),
+        ]
+        self.fail: Exception | None = None
+        self.calls: list[tuple[str, Any]] = []
+
+    def _check(self) -> None:
+        if self.fail:
+            raise self.fail
+
+    async def get_info(self) -> dict[str, Any]:
+        self._check()
+        return {"version": "0.9.4", "buildNumber": "3475"}
+
+    async def get_machine_info(self) -> dict[str, Any]:
+        self._check()
+        if not self.machine_connected:
+            raise DecentApiError("GET /api/v1/machine/info returned HTTP 500")
+        return {"version": "1333", "model": "DE1Pro", "serialNumber": "12345", "GHC": True}
+
+    async def get_state(self) -> dict[str, Any]:
+        self._check()
+        if not self.machine_connected:
+            raise DecentApiError("Decaid is running but has no DE1 connected")
+        return copy.deepcopy(self.state)
+
+    async def set_state(self, state: str) -> None:
+        self._check()
+        self.calls.append(("set_state", state))
+        self.state = copy.deepcopy(HEATING if state == "idle" else ASLEEP)
+
+    async def get_water_levels(self) -> dict[str, Any]:
+        self._check()
+        return {"currentLevel": 37.65, "refillLevel": 15.0}
+
+    async def get_settings(self) -> dict[str, Any]:
+        self._check()
+        return {"chargingState": {"batteryPercent": 48, "usbChargerOn": True}}
+
+    async def get_workflow(self) -> dict[str, Any]:
+        self._check()
+        return copy.deepcopy(self.workflow)
+
+    async def update_workflow(self, patch_: dict[str, Any]) -> dict[str, Any]:
+        self._check()
+        self.calls.append(("update_workflow", patch_))
+        self.workflow.update(copy.deepcopy(patch_))
+        return self.workflow
+
+    async def list_profiles(self) -> list[dict[str, Any]]:
+        self._check()
+        return copy.deepcopy(self.profiles)
+
+    async def list_shots(self, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        self._check()
+        self.calls.append(("list_shots", (limit, offset)))
+        items = [
+            {k: v for k, v in s.items() if k != "measurements"}
+            for s in self.shots[offset : offset + limit]
+        ]
+        return {"items": items, "total": len(self.shots), "limit": limit, "offset": offset}
+
+    async def get_shot(self, shot_id: str) -> dict[str, Any]:
+        self._check()
+        self.calls.append(("get_shot", shot_id))
+        for shot in self.shots:
+            if shot["id"] == shot_id:
+                return copy.deepcopy(shot)
+        raise DecentApiError("HTTP 404")
+
+
+class NoDe1App(FakeTablet):
+    """The DE1 app isn't running."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.fail = DecentConnectionError("The DE1 app is not running")
+
+
+@pytest.fixture
+def decaid() -> Generator[FakeDecaid]:
+    """The tablet runs Decaid (a fake one); the DE1 app isn't running."""
+    fake = FakeDecaid()
+    with (
+        patch("custom_components.decent_de1.backend.DecaidClient", return_value=fake),
+        patch("custom_components.decent_de1.backend.DecentClient", NoDe1App),
+    ):
+        yield fake
+
+
+@pytest.fixture
+async def setup_decaid(
+    hass: HomeAssistant, config_entry: MockConfigEntry, decaid: FakeDecaid
+) -> MockConfigEntry:
+    """Set up the integration against the fake Decaid."""
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return config_entry
+
+
+async def _tick(hass: HomeAssistant, freezer: FrozenDateTimeFactory, seconds: float) -> None:
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+def _state(hass: HomeAssistant, entity_id: str) -> str:
+    state = hass.states.get(entity_id)
+    assert state is not None, entity_id
+    return state.state
+
+
+async def test_setup_asleep(
+    hass: HomeAssistant, setup_decaid: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """Decaid's values land on the same entities as the DE1 app's."""
+    assert setup_decaid.state is ConfigEntryState.LOADED
+    assert setup_decaid.runtime_data.backend.app == "decaid"
+    assert _state(hass, "sensor.decent_de1_state") == "sleep"
+    assert _state(hass, "switch.decent_de1_power") == STATE_OFF
+    # 37.65 mm + 5 mm offset -> row 42 of the DE1 app's table.
+    assert _state(hass, "sensor.decent_de1_water_level") == "1172"
+    assert _state(hass, "sensor.decent_de1_tablet_battery") == "48"
+    assert _state(hass, "binary_sensor.decent_de1_tablet_charging") == STATE_ON
+    # The workflow's (adjusted) Filter3 matches the saved one, not the default.
+    select = hass.states.get("select.decent_de1_profile")
+    assert select.state == "Filter3 (dddd3333)"
+    assert select.attributes["options"] == [
+        "Cleaning/Forward Flush",
+        "Filter3 (aaaa1111)",
+        "Filter3 (dddd3333)",
+        "Gentle and sweet",
+    ]
+    # Last shot: the full record, with duration and peaks from its measurements.
+    assert _state(hass, "sensor.decent_de1_last_shot_weight") == "36.0"
+    assert _state(hass, "sensor.decent_de1_last_shot_ratio") == "2.0"
+    assert _state(hass, "sensor.decent_de1_last_shot_duration") == "29.5"
+    assert _state(hass, "sensor.decent_de1_last_shot_peak_pressure") == "9.2"
+    assert _state(hass, "sensor.decent_de1_last_shot_enjoyment") == "80.0"
+    assert _state(hass, "sensor.decent_de1_last_shot") == "2026-12-14T15:05:05+00:00"
+
+    # The DE1 app's machine counters don't exist in Decaid.
+    registry = er.async_get(hass)
+    assert registry.async_get_entity_id("sensor", DOMAIN, "decent_test_espresso_count") is None
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), "decent_test")
+    assert device.model == "DE1Pro"
+    assert device.serial_number == "12345"
+    assert device.sw_version == "Decaid 0.9.4"
+    assert device.hw_version == "Firmware 1333"
+    assert device.configuration_url == "http://192.0.2.10:3000"
+
+
+async def test_power_and_heating(
+    hass: HomeAssistant,
+    setup_decaid: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Waking puts Decaid in idle; heating shows as idle (awake)."""
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": "switch.decent_de1_power"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert ("set_state", "idle") in decaid.calls
+    assert _state(hass, "switch.decent_de1_power") == STATE_ON
+    assert _state(hass, "sensor.decent_de1_state") == "idle"
+    assert _state(hass, "sensor.decent_de1_substate") == "idle"
+    assert _state(hass, "sensor.decent_de1_group_head_temperature") == "80.2"
+
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": "switch.decent_de1_power"}, blocking=True
+    )
+    await _tick(hass, freezer, 11)  # past the refresh debounce
+    assert ("set_state", "sleeping") in decaid.calls
+    assert _state(hass, "sensor.decent_de1_state") == "sleep"
+
+
+async def test_select_profile(
+    hass: HomeAssistant, setup_decaid: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """Choosing a profile puts it into Decaid's workflow."""
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": "select.decent_de1_profile", "option": "Gentle and sweet"},
+        blocking=True,
+    )
+    call = next(c for c in decaid.calls if c[0] == "update_workflow")
+    assert call[1] == {"profile": _profile("Gentle and sweet")}
+    assert _state(hass, "select.decent_de1_profile") == "Gentle and sweet"
+
+
+async def test_shot_live_values_and_new_shot(
+    hass: HomeAssistant,
+    setup_decaid: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Live pressure and flow while pouring; the new shot is picked up afterwards."""
+    decaid.state = copy.deepcopy(POURING)
+    await _tick(hass, freezer, 61)
+    assert _state(hass, "sensor.decent_de1_state") == "espresso"
+    assert _state(hass, "sensor.decent_de1_shot_pressure") == "8.73"
+    assert _state(hass, "sensor.decent_de1_shot_flow") == "2.05"
+    assert _state(hass, "sensor.decent_de1_shot_time") == "0.0"
+    await _tick(hass, freezer, 2)
+    assert float(_state(hass, "sensor.decent_de1_shot_time")) >= 0
+    # Water and battery keep their values while pouring.
+    assert _state(hass, "sensor.decent_de1_water_level") == "1172"
+
+    decaid.state = copy.deepcopy(HEATING)
+    new = _shot("uuid-3", "2026-12-14T09:10:00-07:00", yield_g=40.2, measurements=True)
+    new["annotations"]["extras"] = {"visualizerId": "abcdef12-3456"}
+    decaid.shots.insert(0, new)
+    await _tick(hass, freezer, 3)
+    event = hass.states.get("event.decent_de1_shot")
+    assert event.attributes["event_type"] == "shot_completed"
+    assert event.attributes["shot_id"] == "uuid-3"
+    assert event.attributes["drink_weight"] == 40.2
+    # Decaid's Visualizer plugin already linked it.
+    assert event.attributes["visualizer_url"] == "https://visualizer.coffee/shots/abcdef12-3456"
+    assert _state(hass, "sensor.decent_de1_last_shot_on_visualizer") == "abcdef12"
+
+
+async def test_brews_continue_from_de1app(
+    hass: HomeAssistant, config_entry: MockConfigEntry, decaid: FakeDecaid, hass_storage
+) -> None:
+    """A count kept under the DE1 app goes on with Decaid's newer shots."""
+    hass_storage[f"{DOMAIN}.{config_entry.entry_id}"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.{config_entry.entry_id}",
+        "data": {
+            "profiles": {},
+            # The DE1 app's last shot (local time), imported into Decaid as
+            # de1app-1797092760. hass's test time zone is US/Pacific.
+            "brews": {"count": 1415, "through": "20261212T082600"},
+            "recent": [],
+        },
+    }
+    decaid.shots.insert(
+        1, _shot("uuid-clean", "2026-12-13T09:00:00-07:00", "Cleaning/Forward Flush", "cleaning")
+    )
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    # uuid-1 and uuid-2 are brews; the cleaning run and the imported shot aren't counted.
+    assert _state(hass, "sensor.decent_de1_brews") == "1417"
+    rows = hass.states.get("sensor.decent_de1_recent_brews").attributes["shots"]
+    assert [r["shot_id"] for r in rows] == ["uuid-2", "uuid-1"]
+    assert rows[0]["duration"] == 29.5
+    stored = hass_storage[f"{DOMAIN}.{config_entry.entry_id}"]["data"]["brews"]
+    assert stored["through"] == "uuid-2"
+    assert stored["through_time"] == "2026-12-14T15:05:05.566480+00:00"
+
+
+async def test_no_machine_connected(
+    hass: HomeAssistant, config_entry: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """Decaid without a DE1: setup is retried."""
+    decaid.machine_connected = False
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_actions(
+    hass: HomeAssistant, setup_decaid: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """Profile and shot actions work with Decaid; DE1-app-only ones say so."""
+    entry = {"config_entry_id": setup_decaid.entry_id}
+    result = await hass.services.async_call(
+        DOMAIN, "list_profiles", entry, blocking=True, return_response=True
+    )
+    active = [p for p in result["profiles"] if p["active"]]
+    assert active == [
+        {
+            "id": "profile:dddd3333eeee4444ffff",
+            "title": "Filter3",
+            "hidden": False,
+            "beverage_type": "espresso",
+            "active": True,
+        }
+    ]
+    result = await hass.services.async_call(
+        DOMAIN,
+        "get_profile",
+        {**entry, "filename": "Gentle and sweet"},
+        blocking=True,
+        return_response=True,
+    )
+    assert result["id"] == "profile:1234567890abcdef1234"
+    assert '"title": "Gentle and sweet"' in result["content"]
+
+    result = await hass.services.async_call(
+        DOMAIN,
+        "list_shots",
+        {**entry, "limit": 2, "include_metadata": True},
+        blocking=True,
+        return_response=True,
+    )
+    assert [s["shot_id"] for s in result["shots"]] == ["uuid-2", "uuid-1"]
+    assert result["shots"][0]["bean_type"] == "Test Coffee"
+
+    result = await hass.services.async_call(
+        DOMAIN,
+        "get_shot",
+        {**entry, "shot_id": "uuid-2", "include_curves": True},
+        blocking=True,
+        return_response=True,
+    )
+    assert result["summary"]["duration"] == 29.5
+    assert len(result["shot"]["measurements"]) == 3
+
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(
+            DOMAIN,
+            "upload_profile",
+            {**entry, "filename": "mine.tcl", "content": "profile_title Mine"},
+            blocking=True,
+        )
+    assert err.value.translation_key == "not_supported"
+    assert err.value.translation_placeholders == {
+        "action": "upload_profile",
+        "app": "Decaid",
+    }
+
+    await hass.services.async_call(
+        DOMAIN, "set_brew_count", {**entry, "count": 10, "shot_id": "uuid-1"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert _state(hass, "sensor.decent_de1_brews") == "11"
+
+
+async def test_switches_apps(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """When the DE1 app stops and Decaid answers, the entry reloads onto Decaid."""
+    de1app = FakeTablet()
+    decaid = FakeDecaid()
+    decaid.fail = DecentConnectionError("not running yet")
+    with (
+        patch("custom_components.decent_de1.backend.DecentClient", return_value=de1app),
+        patch("custom_components.decent_de1.backend.DecaidClient", return_value=decaid),
+    ):
+        config_entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert config_entry.runtime_data.backend.app == "de1app"
+
+        de1app.fail = DecentConnectionError("closed")
+        decaid.fail = None
+        await _tick(hass, freezer, 61)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert config_entry.state is ConfigEntryState.LOADED
+        assert config_entry.runtime_data.backend.app == "decaid"
+        assert _state(hass, "sensor.decent_de1_state") == "sleep"
+
+
+async def test_neither_app(hass: HomeAssistant, config_entry: MockConfigEntry) -> None:
+    """Neither app answering: setup is retried, with both errors in the reason."""
+    with (
+        patch("custom_components.decent_de1.backend.DecentClient", NoDe1App),
+        patch("custom_components.decent_de1.backend.DecaidClient", NoDecaid),
+    ):
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert "Decaid" in config_entry.reason
+    assert "DE1 app" in config_entry.reason
+
+
+def test_water_ml() -> None:
+    """The DE1 app's table, with its 5 mm offset, clamped at both ends."""
+    assert water_ml(0) == 124
+    assert water_ml(37.65) == 1172
+    assert water_ml(-20) == 0
+    assert water_ml(200) == 2058
+    assert water_ml(None) is None
+
+
+def test_parse_decaid_list_item() -> None:
+    """A list item (no measurements) has no duration or peaks."""
+    summary = parse_decaid_shot(_shot("x", "2026-12-12T16:26:00.000Z"))
+    assert summary.time.isoformat() == "2026-12-12T16:26:00+00:00"
+    assert summary.duration is None
+    assert summary.peak_pressure is None
+    assert summary.dose == 18.0
+    assert summary.bean_brand == "Test Roaster"
+    assert summary.visualizer_url is None
+
+
+__all__ = ["STATE_UNAVAILABLE", "STATE_UNKNOWN"]

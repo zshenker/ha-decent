@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 import time
 from typing import Any
 
@@ -18,9 +18,11 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import DecentApiError, DecentAuthError, DecentClient, DecentError
+from .api import DecentApiError, DecentAuthError, DecentConnectionError, DecentError
+from .backend import Backend, ShotRef, async_other_app_answers, de1app_shot_time
 from .const import (
     ACTIVE_INTERVAL,
+    APP_SWITCH_CHECK_INTERVAL,
     CONF_IDLE_INTERVAL,
     CONF_SLEEP_INTERVAL,
     DEFAULT_IDLE_INTERVAL,
@@ -51,8 +53,7 @@ from .models import (
     filename_from_title,
     is_brew,
     last_number,
-    parse_profile,
-    parse_shot,
+    parse_time,
     summary_row,
 )
 from .visualizer import VisualizerError, loaded_visualizer
@@ -66,6 +67,7 @@ STICKY_KEYS = (
     "espresso_count",
     "steaming_count",
     "profile",
+    "profile_title",
     "bean_brand",
     "bean_type",
     "bean_notes",
@@ -111,12 +113,18 @@ class DecentData:
         return self.sticky.get(key)
 
 
+def _row_time(row: dict[str, Any]) -> str:
+    """A recent-brews row's time, as sortable text (rows are stored in UTC)."""
+    when = parse_time(row.get("time"))
+    return when.isoformat() if when else ""
+
+
 class DecentCoordinator(DataUpdateCoordinator[DecentData]):
     """Polls the tablet; also tracks profiles and the latest shot."""
 
     config_entry: DecentConfigEntry
 
-    def __init__(self, hass: HomeAssistant, entry: DecentConfigEntry, client: DecentClient) -> None:
+    def __init__(self, hass: HomeAssistant, entry: DecentConfigEntry, backend: Backend) -> None:
         """Initialize the coordinator."""
         super().__init__(
             hass,
@@ -125,10 +133,10 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             name=DOMAIN,
             update_interval=timedelta(seconds=self._idle_interval(entry)),
         )
-        self.client = client
+        self.backend = backend
         self.profiles: dict[str, ProfileInfo] = {}
         self.last_shot: ShotSummary | None = None
-        self.machine = MachineInfo()
+        self.machine = backend.machine
         self.sdb_available: bool | None = None
         self._selected_file: str | None = None
         self._sticky: dict[str, Any] = {}
@@ -137,9 +145,12 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         )
         self._title_cache: dict[str, dict[str, Any]] = {}
         # Brews (shots that aren't cleaning or calibration runs), counted up
-        # to and including the shot ID in _brews_through.
+        # to and including the shot _brews_through, which started at
+        # _brews_through_time (UTC). Shots are ordered by time: the DE1 app's
+        # IDs are times, Decaid's are UUIDs.
         self.brew_count: int | None = None
         self._brews_through: str | None = None
+        self._brews_through_time: datetime | None = None
         # The newest brews, newest first, for the Recent brews sensor.
         self.recent_brews: list[dict[str, Any]] = []
         self._recent_loaded = False
@@ -153,6 +164,7 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         self._shot_listeners: list[Callable[[str, ShotSummary], None]] = []
         self._lock = asyncio.Lock()
         self._link_unsub: Callable[[], None] | None = None
+        self._last_app_check = 0.0
         entry.async_on_unload(self._cancel_link)
 
     # Settings ------------------------------------------------------------
@@ -199,6 +211,10 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         if isinstance(brews.get("count"), int) and brews.get("through"):
             self.brew_count = brews["count"]
             self._brews_through = str(brews["through"])
+            # Stores from before v1.1.0 have only the DE1 app shot ID.
+            self._brews_through_time = parse_time(brews.get("through_time")) or (
+                de1app_shot_time(self._brews_through)
+            )
         recent = stored.get("recent")
         if isinstance(recent, list):
             self.recent_brews = [row for row in recent if isinstance(row, dict)]
@@ -208,7 +224,13 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         await self._store.async_save(
             {
                 "profiles": self._title_cache,
-                "brews": {"count": self.brew_count, "through": self._brews_through},
+                "brews": {
+                    "count": self.brew_count,
+                    "through": self._brews_through,
+                    "through_time": (
+                        self._brews_through_time.isoformat() if self._brews_through_time else None
+                    ),
+                },
                 "recent": self.recent_brews if self._recent_loaded else None,
             }
         )
@@ -216,12 +238,14 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
     async def _async_update_data(self) -> DecentData:
         """Poll the machine, and refresh shots and profiles when due."""
         try:
-            details = await self.client.get_details()
+            details = await self.backend.get_details()
         except DecentAuthError as err:
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="invalid_auth"
             ) from err
         except DecentError as err:
+            if isinstance(err, DecentConnectionError):
+                await self._check_app_switch()
             raise UpdateFailed(
                 translation_domain=DOMAIN,
                 translation_key="cannot_connect",
@@ -230,6 +254,9 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
 
         state = str(details.get("state") or "")
         now = time.monotonic()
+        if self.backend.machine != MachineInfo() and self.backend.machine != self.machine:
+            self.machine = self.backend.machine
+            self._update_device()
 
         for key in STICKY_KEYS:
             if key in details and details[key] not in (None, ""):
@@ -271,67 +298,95 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             live=live,
         )
 
+    async def _check_app_switch(self) -> None:
+        """The app stopped answering: reload if the tablet now runs the other app."""
+        now = time.monotonic()
+        if now - self._last_app_check < APP_SWITCH_CHECK_INTERVAL:
+            return
+        self._last_app_check = now
+        if await async_other_app_answers(self.hass, self.config_entry.data, self.backend.app):
+            LOGGER.info("The DE1 tablet switched apps (it was running %s)", self.backend.app_name)
+            self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
+
     async def _refresh_last_shot(self, now: float) -> None:
         """Fetch the newest shot if it changed."""
         self._last_shot_check = now
+        first_check = not self._shots_checked
         try:
-            shot_ids = await self.client.list_shots()
+            refs = await self.backend.list_shot_refs(
+                self._brews_through_time,
+                RECENT_SCAN_LIMIT if first_check and not self._recent_loaded else 1,
+            )
         except DecentError as err:
             LOGGER.debug("Could not list shots: %s", err)
             return
-        first_check = not self._shots_checked
         self._shots_checked = True
-        if not shot_ids:
+        refs = [ref for ref in refs if ref.time is not None]
+        if not refs:
             return
         if first_check:
             self.config_entry.async_create_background_task(
                 self.hass,
-                self._async_load_recent(shot_ids)
+                self._async_load_recent(refs)
                 if not self._recent_loaded
                 else self.async_link_recent(),
                 f"{DOMAIN} recent brews",
             )
-        newest = shot_ids[-1]
-        if self.last_shot and self.last_shot.shot_id == newest:
-            await self._count_brews(shot_ids)
+        newest = refs[-1]
+        if self.last_shot and self.last_shot.shot_id == newest.shot_id:
+            await self._count_brews(refs)
             return
         try:
             summary = await self._fetch_summary(newest)
         except DecentError as err:
-            LOGGER.debug("Could not fetch shot %s: %s", newest, err)
+            LOGGER.debug("Could not fetch shot %s: %s", newest.shot_id, err)
             return
-        await self._count_brews(shot_ids, summary)
+        await self._count_brews(refs, summary)
 
         self.last_shot = summary
         self._shot_watch_until = 0.0
         self._seed_from_shot(summary)
         if not first_check:
             self._notify(EVENT_SHOT_COMPLETED, summary)
-        # Startup: one quick, quiet look (no event for an old shot).
-        # New shot: wait for the tablet's upload, then fire an event.
-        if first_check:
+        if summary.visualizer_url:
+            # The app linked it already (Decaid's Visualizer plugin).
+            self._cancel_link()
+        elif first_check:
+            # Startup: one quick, quiet look (no event for an old shot).
             self._schedule_link(summary, (30,), notify=False)
         else:
+            # New shot: wait for the tablet's upload, then fire an event.
             self._schedule_link(summary, VISUALIZER_LINK_DELAYS, notify=True)
 
-    async def _fetch_summary(self, shot_id: str) -> ShotSummary:
+    async def _fetch_summary(self, ref: ShotRef) -> ShotSummary:
+        """A shot's full summary (with duration and peaks)."""
         try:
-            return parse_shot(shot_id, await self.client.get_shot(shot_id))
+            summary = await self.backend.get_summary(ref.shot_id)
         except DecentApiError as err:
-            # Older shots may only exist in the legacy format.
-            LOGGER.debug("No v2 data for shot %s: %s", shot_id, err)
-            return ShotSummary(shot_id=shot_id)
+            # Older DE1 app shots may only exist in the legacy format.
+            LOGGER.debug("No summary for shot %s: %s", ref.shot_id, err)
+            # No time: it isn't listed in Recent brews (there's nothing to show).
+            return ref.summary or ShotSummary(shot_id=ref.shot_id)
+        if summary.time is None:
+            summary.time = ref.time
+        return summary
 
-    async def _count_brews(self, shot_ids: list[str], newest: ShotSummary | None = None) -> None:
-        """Add the brews among shot files newer than the last one counted."""
-        if self._brews_through is None:
+    async def _count_brews(self, refs: list[ShotRef], newest: ShotSummary | None = None) -> None:
+        """Add the brews among shots newer than the last one counted."""
+        if self._brews_through is None or self._brews_through_time is None:
             # First run: start from zero at the newest shot. The
             # set_brew_count action sets a starting total.
-            self.brew_count = 0
-            self._brews_through = shot_ids[-1]
+            self.brew_count = self.brew_count or 0
+            self._brews_through = refs[-1].shot_id
+            self._brews_through_time = refs[-1].time
             await self._async_save_store()
             return
-        new = [shot_id for shot_id in shot_ids if shot_id > self._brews_through]
+        since = self._brews_through_time
+        new = [
+            ref
+            for ref in refs
+            if ref.time is not None and ref.time > since and ref.shot_id != self._brews_through
+        ]
         if not new:
             return
         if len(new) > MAX_BREW_FETCH:
@@ -342,37 +397,44 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             )
             new = new[-MAX_BREW_FETCH:]
         count = self.brew_count or 0
-        through = self._brews_through
-        for shot_id in new:
-            if newest is not None and shot_id == newest.shot_id:
+        through: ShotRef | None = None
+        for ref in new:
+            if newest is not None and ref.shot_id == newest.shot_id:
                 summary = newest
             else:
                 try:
-                    summary = await self._fetch_summary(shot_id)
+                    summary = await self._fetch_summary(ref)
                 except DecentError as err:
-                    LOGGER.debug("Could not read shot %s to count it: %s", shot_id, err)
+                    LOGGER.debug("Could not read shot %s to count it: %s", ref.shot_id, err)
                     break  # try again at the next check
             if is_brew(summary.beverage_type, summary.profile):
                 count += 1
                 if summary.time is not None:
                     self._add_recent([summary_row(summary)])
-            through = shot_id
-        if through != self._brews_through:
+            through = ref
+        if through is not None:
             self.brew_count = count
-            self._brews_through = through
+            self._brews_through = through.shot_id
+            self._brews_through_time = through.time
             await self._async_save_store()
 
     async def async_set_brew_count(self, count: int, through: str | None = None) -> None:
         """Set the brew total, as of a shot (default: the newest shot)."""
         if through is None:
-            shot_ids = await self.client.list_shots()
-            through = shot_ids[-1] if shot_ids else "0"
+            refs = await self.backend.list_shot_refs(None, 1)
+            ref = refs[-1] if refs else None
+        else:
+            ref = await self.backend.shot_ref(through)
         self.brew_count = count
-        self._brews_through = through
+        self._brews_through = ref.shot_id if ref else None
+        self._brews_through_time = ref.time if ref else None
         await self._async_save_store()
         # Count anything newer than ``through`` now.
-        async with self._lock:
-            await self._count_brews(await self.client.list_shots())
+        if ref is not None:
+            async with self._lock:
+                await self._count_brews(
+                    await self.backend.list_shot_refs(self._brews_through_time, 1)
+                )
         self.async_update_listeners()
 
     def _notify(self, event_type: str, summary: ShotSummary) -> None:
@@ -403,20 +465,21 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         """Merge rows into the recent list (existing rows win), newest first."""
         merged = {row["shot_id"]: row for row in rows}
         merged.update({row["shot_id"]: row for row in self.recent_brews})
-        self.recent_brews = sorted(merged.values(), key=lambda row: row["shot_id"], reverse=True)[
+        self.recent_brews = sorted(merged.values(), key=lambda row: _row_time(row), reverse=True)[
             :RECENT_BREWS
         ]
 
-    async def _async_load_recent(self, shot_ids: list[str]) -> None:
-        """Fill the recent list the first time, from the newest shot files."""
+    async def _async_load_recent(self, refs: list[ShotRef]) -> None:
+        """Fill the recent list the first time, from the newest shots."""
         rows: list[dict[str, Any]] = []
-        for shot_id in reversed(shot_ids[-RECENT_SCAN_LIMIT:]):
+        for ref in reversed(refs[-RECENT_SCAN_LIMIT:]):
             if len(rows) >= RECENT_BREWS:
                 break
             try:
-                summary = await self._fetch_summary(shot_id)
+                # Decaid's list has enough for the row; the DE1 app needs the file.
+                summary = ref.summary or await self._fetch_summary(ref)
             except DecentError as err:
-                LOGGER.debug("Could not read shot %s for recent brews: %s", shot_id, err)
+                LOGGER.debug("Could not read shot %s for recent brews: %s", ref.shot_id, err)
                 return  # try again at the next start
             if summary.time is not None and is_brew(summary.beverage_type, summary.profile):
                 rows.append(summary_row(summary))
@@ -520,6 +583,8 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         for device in dr.async_entries_for_config_entry(registry, self.config_entry.entry_id):
             registry.async_update_device(
                 device.id,
+                model=self.machine.model or "DE1",
+                serial_number=self.backend.serial_number,
                 sw_version=self.machine.app_version,
                 hw_version=(
                     f"Firmware {self.machine.firmware_version}"
@@ -529,40 +594,13 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
             )
 
     async def _refresh_profiles(self, now: float, force: bool = False) -> None:
-        """Refresh the profile list; read titles only for new files."""
+        """Refresh the profile list (the DE1 app reads titles only for new files)."""
         self._last_profile_check = now
         try:
-            names = await self.client.list_profiles()
+            profiles, changed = await self.backend.load_profiles(self._title_cache, force)
         except DecentError as err:
             LOGGER.debug("Could not list profiles: %s", err)
             return
-        changed = force
-        profiles: dict[str, ProfileInfo] = {}
-        for name in names:
-            cached = None if force else self._title_cache.get(name)
-            if cached is None:
-                try:
-                    info = parse_profile(name, await self.client.get_profile(name))
-                except DecentError as err:
-                    LOGGER.debug("Could not read profile %s: %s", name, err)
-                    continue
-                self._title_cache[name] = {
-                    "title": info.title,
-                    "hidden": info.hidden,
-                    "beverage_type": info.beverage_type,
-                }
-                changed = True
-            else:
-                info = ProfileInfo(
-                    filename=name,
-                    title=cached.get("title") or name,
-                    hidden=bool(cached.get("hidden")),
-                    beverage_type=cached.get("beverage_type"),
-                )
-            profiles[name] = info
-        for gone in set(self._title_cache) - set(names):
-            del self._title_cache[gone]
-            changed = True
         self.profiles = profiles
         if changed:
             await self._async_save_store()
@@ -577,30 +615,15 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
 
     @property
     def current_profile_file(self) -> str | None:
-        """Return the file name of the active profile, as best as we can tell."""
+        """Return the active profile's key (DE1 app: its file name), as best we can tell."""
         if self._selected_file in self.profiles:
             return self._selected_file
-        slug = self.data.value("profile") if self.data else self._sticky.get("profile")
-        if not slug:
-            return None
-        slug = str(slug)
-        matches = sorted(
-            name
-            for name, info in self.profiles.items()
-            if info.slug == slug or name.removesuffix(".tcl") == slug
-        )
-        if not matches:
-            return None
-        shot_file = None
-        if self.last_shot:
-            shot_file = self.last_shot.settings.get("profile_filename")
-        if shot_file and f"{shot_file}.tcl" in matches:
-            return f"{shot_file}.tcl"
-        return matches[0]
+        value = self.data.value if self.data else self._sticky.get
+        return self.backend.current_profile(value, self.profiles, self.last_shot)
 
     async def async_select_profile(self, filename: str) -> None:
         """Make a profile active."""
-        await self.client.select_profile(filename)
+        await self.backend.select_profile(filename)
         self._selected_file = filename
         if info := self.profiles.get(filename):
             self._sticky["profile"] = info.slug
@@ -608,7 +631,7 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
 
     async def async_set_active(self, active: bool) -> None:
         """Wake the machine or put it to sleep."""
-        await self.client.set_active(active)
+        await self.backend.set_active(active)
         # The machine takes a few seconds to change state. Show the requested
         # state now, rather than the old one from the next poll.
         self._power_target = active

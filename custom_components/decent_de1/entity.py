@@ -25,9 +25,10 @@ class DecentEntity(CoordinatorEntity[DecentCoordinator]):
             manufacturer=MANUFACTURER,
             model=machine.model or "DE1",
             name=DEFAULT_NAME,
+            serial_number=coordinator.backend.serial_number,
             sw_version=machine.app_version,
             hw_version=(
                 f"Firmware {machine.firmware_version}" if machine.firmware_version else None
             ),
-            configuration_url=coordinator.client.base_url,
+            configuration_url=coordinator.backend.configuration_url,
         )

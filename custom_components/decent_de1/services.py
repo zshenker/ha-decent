@@ -19,10 +19,11 @@ from homeassistant.core import (
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
-from .api import SHOT_ID_RE, UPLOAD_NAME_RE, DecentApiError, DecentError
-from .const import DOMAIN
+from .api import UPLOAD_NAME_RE, DecentApiError, DecentError
+from .backend import DecentUnsupportedError
+from .const import APP_DE1APP, DOMAIN
 from .coordinator import DecentConfigEntry, DecentCoordinator
-from .models import parse_profile, parse_sdb_row, parse_shot
+from .decaid import DECAID_ID_RE
 from .visualizer import VisualizerError, is_visualizer_entry, loaded_visualizer
 
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
@@ -46,7 +47,8 @@ SERVICE_SET_BREW_COUNT = "set_brew_count"
 
 _ENTRY = {vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string}
 
-_SHOT_ID = vol.All(cv.string, vol.Match(SHOT_ID_RE.pattern))
+# DE1 app shot IDs are times (20261204T232927); Decaid's are UUIDs.
+_SHOT_ID = vol.All(cv.string, vol.Match(DECAID_ID_RE.pattern))
 
 SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_LIST_PROFILES: vol.Schema(_ENTRY),
@@ -123,6 +125,15 @@ def _wrap(
         coordinator = _coordinator(hass, call)
         try:
             return await handler(hass, coordinator, call)
+        except DecentUnsupportedError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="not_supported",
+                translation_placeholders={
+                    "action": call.service,
+                    "app": coordinator.backend.app_name,
+                },
+            ) from err
         except DecentError as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -138,10 +149,12 @@ async def _list_profiles(
 ) -> ServiceResponse:
     await coordinator.async_refresh_profiles()
     current = coordinator.current_profile_file
+    de1app = coordinator.backend.app == APP_DE1APP
     return {
         "profiles": [
             {
-                "filename": info.filename,
+                "id": info.filename,
+                **({"filename": info.filename} if de1app else {}),
                 "title": info.title,
                 "hidden": info.hidden,
                 "beverage_type": info.beverage_type,
@@ -155,58 +168,43 @@ async def _list_profiles(
 async def _get_profile(
     hass: HomeAssistant, coordinator: DecentCoordinator, call: ServiceCall
 ) -> ServiceResponse:
-    filename = call.data[ATTR_FILENAME]
-    if not filename.endswith(".tcl"):
-        filename = f"{filename}.tcl"
-    if filename not in await coordinator.client.list_profiles():
+    name = call.data[ATTR_FILENAME]
+    try:
+        return await coordinator.backend.describe_profile(name, call.data[ATTR_INCLUDE_CONTENT])
+    except DecentApiError as err:
         raise ServiceValidationError(
             translation_domain=DOMAIN,
             translation_key="unknown_profile",
-            translation_placeholders={"profile": filename},
-        )
-    content = await coordinator.client.get_profile(filename)
-    info = parse_profile(filename, content)
-    result: dict[str, Any] = {
-        "filename": filename,
-        "title": info.title,
-        "hidden": info.hidden,
-        "beverage_type": info.beverage_type,
-    }
-    if call.data[ATTR_INCLUDE_CONTENT]:
-        result["content"] = content
-    return result
+            translation_placeholders={"profile": name},
+        ) from err
 
 
 async def _upload_profile(
     hass: HomeAssistant, coordinator: DecentCoordinator, call: ServiceCall
 ) -> ServiceResponse:
     filename = call.data[ATTR_FILENAME]
-    content = call.data[ATTR_CONTENT]
-    info = parse_profile(filename, content)
-    await coordinator.client.upload_profile(filename, content)
+    title = await coordinator.backend.upload_profile(filename, call.data[ATTR_CONTENT])
     await coordinator.async_refresh_profiles()
     if call.data[ATTR_SELECT]:
         await coordinator.async_select_profile(filename)
-    return {"filename": filename, "title": info.title}
+    return {"filename": filename, "title": title}
 
 
 async def _list_shots(
     hass: HomeAssistant, coordinator: DecentCoordinator, call: ServiceCall
 ) -> ServiceResponse:
-    limit = call.data[ATTR_LIMIT]
-    if call.data[ATTR_INCLUDE_METADATA]:
-        try:
-            shots = await coordinator.client.list_shots_sdb()
-        except DecentApiError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="sdb_unavailable",
-            ) from err
-        rows = [parse_sdb_row(row) for row in shots if isinstance(row, dict)]
-        rows.sort(key=lambda r: r["time"] or "", reverse=True)
-        return {"shots": rows[:limit]}
-    ids = await coordinator.client.list_shots()
-    return {"shots": [{"shot_id": shot_id} for shot_id in reversed(ids[-limit:])]}
+    try:
+        shots = await coordinator.backend.list_shots(
+            call.data[ATTR_LIMIT], call.data[ATTR_INCLUDE_METADATA]
+        )
+    except DecentApiError as err:
+        if not call.data[ATTR_INCLUDE_METADATA]:
+            raise
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="sdb_unavailable",
+        ) from err
+    return {"shots": shots}
 
 
 async def _get_shot(
@@ -214,15 +212,14 @@ async def _get_shot(
 ) -> ServiceResponse:
     shot_id = call.data[ATTR_SHOT_ID]
     try:
-        data = await coordinator.client.get_shot(shot_id)
+        summary, data = await coordinator.backend.get_shot(shot_id)
     except DecentApiError as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="shot_not_found",
             translation_placeholders={"shot_id": shot_id},
         ) from err
-    summary = parse_shot(shot_id, data)
-    if (client := loaded_visualizer(hass)) and summary.time:
+    if not summary.visualizer_url and (client := loaded_visualizer(hass)) and summary.time:
         try:
             if found := await client.find_shot(summary.time.timestamp()):
                 summary.visualizer_url = client.shot_url(found)
@@ -239,7 +236,9 @@ async def _plan_next_shot(
 ) -> ServiceResponse:
     shot_id = call.data[ATTR_SHOT_ID]
     try:
-        await coordinator.client.plan_next_shot(shot_id)
+        await coordinator.backend.plan_next_shot(shot_id)
+    except DecentUnsupportedError:
+        raise
     except DecentApiError as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN,

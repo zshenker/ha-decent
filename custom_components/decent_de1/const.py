@@ -12,10 +12,21 @@ MANUFACTURER: Final = "Decent Espresso"
 DEFAULT_NAME: Final = "Decent DE1"
 
 CONF_AUTH_KEY: Final = "auth_key"
+CONF_DECAID_PORT: Final = "decaid_port"
 CONF_SLEEP_INTERVAL: Final = "sleep_interval"
 CONF_IDLE_INTERVAL: Final = "idle_interval"
 
+# The tablet runs one of two apps: Decaid (Decent's newer app, REST API on
+# 8080) or the DE1 app with the Advanced REST API plugin (8888).
+APP_DECAID: Final = "decaid"
+APP_DE1APP: Final = "de1app"
 DEFAULT_PORT: Final = 8888
+DEFAULT_DECAID_PORT: Final = 8080
+# Decaid serves its skins (its touch UI) here.
+DECAID_SKIN_PORT: Final = 3000
+# While the app we use stops answering, check at most this often whether the
+# tablet switched to the other app.
+APP_SWITCH_CHECK_INTERVAL: Final = 60  # seconds
 DEFAULT_SLEEP_INTERVAL: Final = 60  # seconds, machine asleep
 DEFAULT_IDLE_INTERVAL: Final = 15  # seconds, machine awake and idle
 ACTIVE_INTERVAL: Final = 2  # seconds, brewing / steaming / water / flush
@@ -70,6 +81,43 @@ STATE_MAP: Final[dict[str, str]] = {
     "SchedIdle": "sched_idle",
     "FWUpgrade": "fw_upgrade",
 }
+
+# Decaid's machine states, mapped to the DE1 app's names above. Decaid's
+# "heating" and "preheating" are the DE1 app's Idle (warming up).
+DECAID_STATE_MAP: Final[dict[str, str]] = {
+    "booting": "Init",
+    "busy": "Busy",
+    "idle": "Idle",
+    "sleeping": "Sleep",
+    "heating": "Idle",
+    "preheating": "Idle",
+    "espresso": "Espresso",
+    "hotWater": "HotWater",
+    "flush": "HotWaterRinse",
+    "steam": "Steam",
+    "steamRinse": "SteamRinse",
+    "skipStep": "SkipToNext",
+    "cleaning": "Clean",
+    "descaling": "Descale",
+    "calibration": "ShortCal",
+    "selfTest": "SelfTest",
+    "airPurge": "AirPurge",
+    "needsWater": "Refill",
+    "error": "FatalError",
+    "fwUpgrade": "FWUpgrade",
+}
+
+# Water tank height (mm, plus the DE1 app's 5 mm sensor offset) to millilitres:
+# the DE1 app's water_tank_level_to_milliliters table. Decaid reports the raw
+# height, so this keeps the water sensor in mL for both apps.
+WATER_MM_OFFSET: Final = 5
+WATER_MM_TO_ML: Final = (
+    0, 16, 43, 70, 97, 124, 151, 179, 206, 233, 261, 288, 316, 343, 371, 398, 426,
+    453, 481, 509, 537, 564, 592, 620, 648, 676, 704, 732, 760, 788, 816, 844, 872,
+    900, 929, 957, 985, 1013, 1042, 1070, 1104, 1138, 1172, 1207, 1242, 1277, 1312,
+    1347, 1382, 1417, 1453, 1488, 1523, 1559, 1594, 1630, 1665, 1701, 1736, 1772,
+    1808, 1843, 1879, 1915, 1951, 1986, 2022, 2058,
+)  # fmt: skip
 
 SLEEP_STATES: Final = frozenset({"Sleep", "GoingToSleep"})
 IDLE_STATES: Final = frozenset({"Idle", "SchedIdle"})

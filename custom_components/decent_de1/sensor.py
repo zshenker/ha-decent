@@ -27,7 +27,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
-from .const import STATE_MAP
+from .const import APP_DE1APP, STATE_MAP
 from .coordinator import DecentConfigEntry, DecentCoordinator
 from .entity import DecentEntity
 from .models import ShotSummary
@@ -108,6 +108,8 @@ class DecentSensorEntityDescription(SensorEntityDescription):
 
     value_fn: Callable[[DecentCoordinator], StateType | datetime]
     attr_fn: Callable[[DecentCoordinator], dict[str, Any] | None] | None = None
+    # The apps that report this value (None: both).
+    apps: frozenset[str] | None = None
 
 
 def _visualizer_short(shot: ShotSummary) -> str | None:
@@ -178,6 +180,7 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
         key="espresso_count",
         translation_key="espresso_count",
         state_class=SensorStateClass.TOTAL_INCREASING,
+        apps=frozenset({APP_DE1APP}),
         value_fn=_sticky_int("espresso_count"),
     ),
     DecentSensorEntityDescription(
@@ -196,6 +199,7 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
         key="steaming_count",
         translation_key="steaming_count",
         state_class=SensorStateClass.TOTAL_INCREASING,
+        apps=frozenset({APP_DE1APP}),
         value_fn=_sticky_int("steaming_count"),
     ),
     DecentSensorEntityDescription(
@@ -224,12 +228,14 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
         key="roast_level",
         translation_key="roast_level",
         entity_registry_enabled_default=False,
+        apps=frozenset({APP_DE1APP}),
         value_fn=_sticky_text("roast_level"),
     ),
     DecentSensorEntityDescription(
         key="roast_date",
         translation_key="roast_date",
         entity_registry_enabled_default=False,
+        apps=frozenset({APP_DE1APP}),
         value_fn=_sticky_text("roast_date"),
     ),
     # Live values while pulling a shot
@@ -386,7 +392,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up DE1 sensors."""
     coordinator = entry.runtime_data
-    async_add_entities(DecentSensor(coordinator, description) for description in SENSORS)
+    app = coordinator.backend.app
+    async_add_entities(
+        DecentSensor(coordinator, description)
+        for description in SENSORS
+        if description.apps is None or app in description.apps
+    )
 
 
 class DecentSensor(DecentEntity, SensorEntity):

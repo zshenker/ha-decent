@@ -18,6 +18,7 @@ from custom_components.decent_de1.api import (
     DecentConnectionError,
 )
 from custom_components.decent_de1.const import VISUALIZER_API
+from custom_components.decent_de1.decaid import DecaidClient
 from custom_components.decent_de1.models import (
     filename_from_title,
     parse_profile,
@@ -189,3 +190,58 @@ async def test_visualizer_errors_do_not_leak_password(
             await client.me()
         _assert_no_secret(info.value, secret)
         assert "HTTP" in str(info.value)
+
+
+DECAID = "http://192.0.2.10:8080/api/v1"
+
+
+async def test_decaid_client(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    """Paths, query parameters and bodies of the Decaid client."""
+    client = DecaidClient(async_get_clientsession(hass), "192.0.2.10")
+    aioclient_mock.get(f"{DECAID}/info", json={"version": "0.9.4"})
+    aioclient_mock.get(f"{DECAID}/machine/state", json={"state": {"state": "idle"}})
+    aioclient_mock.put(f"{DECAID}/machine/state/sleeping", text="")
+    aioclient_mock.put(f"{DECAID}/workflow", json={"profileHash": "profile:x"})
+    aioclient_mock.get(
+        f"{DECAID}/shots",
+        params={"limit": 5, "offset": 10, "order": "desc"},
+        json={"items": [], "total": 0},
+    )
+    aioclient_mock.get(f"{DECAID}/shots/uuid-1", json={"id": "uuid-1"})
+
+    assert (await client.get_info())["version"] == "0.9.4"
+    assert (await client.get_state())["state"]["state"] == "idle"
+    await client.set_state("sleeping")
+    assert (await client.update_workflow({"profile": {"title": "A"}}))["profileHash"]
+    assert aioclient_mock.mock_calls[3][2] == {"profile": {"title": "A"}}
+    assert (await client.list_shots(limit=5, offset=10))["items"] == []
+    assert (await client.get_shot("uuid-1"))["id"] == "uuid-1"
+    with pytest.raises(ValueError):
+        await client.get_shot("../../etc")
+
+
+async def test_decaid_errors(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    """No machine, bad payloads and an unreachable tablet."""
+    client = DecaidClient(async_get_clientsession(hass), "192.0.2.10")
+    aioclient_mock.get(f"{DECAID}/machine/state", status=500, json={"error": "no de1"})
+    with pytest.raises(DecentApiError, match="no DE1 connected"):
+        await client.get_state()
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{DECAID}/info", text="<html>")
+    with pytest.raises(DecentApiError, match="did not return JSON"):
+        await client.get_info()
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{DECAID}/info", json={"nope": 1})
+    with pytest.raises(DecentApiError):
+        await client.get_info()
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{DECAID}/info", exc=aiohttp.ClientConnectionError())
+    with pytest.raises(DecentConnectionError) as info:
+        await client.get_info()
+    assert info.value.__cause__ is None
+    assert str(info.value) == (
+        "Error talking to Decaid at http://192.0.2.10:8080: ClientConnectionError"
+    )

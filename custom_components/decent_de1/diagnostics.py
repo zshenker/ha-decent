@@ -26,6 +26,7 @@ async def async_get_config_entry_diagnostics(
     return {
         "entry": async_redact_data(dict(entry.data), TO_REDACT),
         "options": dict(entry.options),
+        "app": coordinator.backend.app,
         "update_interval": (
             coordinator.update_interval.total_seconds() if coordinator.update_interval else None
         ),

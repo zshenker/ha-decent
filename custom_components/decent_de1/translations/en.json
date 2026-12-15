@@ -128,11 +128,17 @@
     "binary_sensor": {
       "tablet_charging": {
         "name": "Tablet charging"
+      },
+      "scale_connected": {
+        "name": "Scale connected"
       }
     },
     "button": {
       "refresh_profiles": {
         "name": "Refresh profiles"
+      },
+      "tare_scale": {
+        "name": "Tare scale"
       }
     },
     "event": {
@@ -156,6 +162,9 @@
     "switch": {
       "power": {
         "name": "Power"
+      },
+      "wake_schedule": {
+        "name": "Wake schedule {number}"
       }
     },
     "sensor": {
@@ -292,6 +301,31 @@
             "name": "Link"
           }
         }
+      },
+      "scale_battery": {
+        "name": "Scale battery"
+      },
+      "target_dose": {
+        "name": "Dose"
+      },
+      "target_yield": {
+        "name": "Target yield"
+      },
+      "grinder": {
+        "name": "Grinder"
+      },
+      "grinder_setting": {
+        "name": "Grinder setting"
+      }
+    },
+    "number": {
+      "sleep_timeout": {
+        "name": "Auto-sleep after"
+      }
+    },
+    "time": {
+      "wake_schedule_time": {
+        "name": "Wake schedule {number} time"
       }
     }
   },
@@ -443,6 +477,28 @@
         "shot_id": {
           "name": "Shot ID",
           "description": "The last shot included in the count. Defaults to the newest shot."
+        }
+      }
+    },
+    "rate_shot": {
+      "name": "Rate shot",
+      "description": "Sets a shot's enjoyment rating and notes in Decaid (Decaid only). Rates the last shot unless a shot ID is given.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The DE1 to use."
+        },
+        "shot_id": {
+          "name": "Shot ID",
+          "description": "The shot to rate, as returned by List shots. Leave empty for the last shot."
+        },
+        "enjoyment": {
+          "name": "Enjoyment",
+          "description": "0-100, like the Last shot enjoyment sensor (Decaid stores 0-10)."
+        },
+        "notes": {
+          "name": "Notes",
+          "description": "Tasting notes. Replaces the shot's notes."
         }
       }
     }

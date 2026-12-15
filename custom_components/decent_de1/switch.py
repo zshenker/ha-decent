@@ -10,9 +10,9 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import DecentError
-from .const import DOMAIN
+from .const import APP_DECAID, DOMAIN
 from .coordinator import DecentConfigEntry, DecentCoordinator
-from .entity import DecentEntity
+from .entity import DecentEntity, DecentScheduleEntity, async_add_schedule_entities, run_command
 
 PARALLEL_UPDATES = 1
 
@@ -22,8 +22,11 @@ async def async_setup_entry(
     entry: DecentConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the DE1 power switch."""
-    async_add_entities([DecentPowerSwitch(entry.runtime_data)])
+    """Set up the DE1 power switch, and Decaid's wake schedules."""
+    coordinator = entry.runtime_data
+    async_add_entities([DecentPowerSwitch(coordinator)])
+    if coordinator.backend.app == APP_DECAID:
+        async_add_schedule_entities(coordinator, async_add_entities, WakeScheduleSwitch)
 
 
 class DecentPowerSwitch(DecentEntity, SwitchEntity):
@@ -58,3 +61,43 @@ class DecentPowerSwitch(DecentEntity, SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Put the machine to sleep."""
         await self._set(False)
+
+
+_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+class WakeScheduleSwitch(DecentScheduleEntity, SwitchEntity):
+    """Turns one of Decaid's wake schedules on or off."""
+
+    _attr_translation_key = "wake_schedule"
+    _key_suffix = "enabled"
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True while the schedule is enabled."""
+        schedule = self.schedule
+        return schedule["enabled"] if schedule else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """The wake time, days (every day when empty) and keep-awake minutes."""
+        schedule = self.schedule
+        if schedule is None:
+            return None
+        return {
+            "time": schedule["time"],
+            "days": [_DAYS[d - 1] for d in schedule["days"] if 1 <= d <= 7] or list(_DAYS),
+            "keep_awake_minutes": schedule["keep_awake"],
+        }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable the schedule."""
+        await run_command(
+            self.coordinator.async_update_schedule(self.schedule_id, {"enabled": True})
+        )
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disable the schedule."""
+        await run_command(
+            self.coordinator.async_update_schedule(self.schedule_id, {"enabled": False})
+        )

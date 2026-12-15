@@ -27,7 +27,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
-from .const import APP_DE1APP, STATE_MAP
+from .const import APP_DE1APP, APP_DECAID, STATE_MAP
 from .coordinator import DecentConfigEntry, DecentCoordinator
 from .entity import DecentEntity
 from .models import ShotSummary
@@ -100,6 +100,9 @@ def _shot(
 
 def _state(coordinator: DecentCoordinator) -> str | None:
     return STATE_MAP.get(coordinator.data.state)
+
+
+_DECAID = frozenset({APP_DECAID})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -210,6 +213,47 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda c: _int(c.data.details.get("battery_percent")),
+    ),
+    DecentSensorEntityDescription(
+        key="scale_battery",
+        translation_key="scale_battery",
+        device_class=SensorDeviceClass.BATTERY,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        apps=_DECAID,
+        value_fn=lambda c: _int(c.data.details.get("scale_battery")),
+    ),
+    # Decaid's workflow: the next shot's recipe
+    DecentSensorEntityDescription(
+        key="target_dose",
+        translation_key="target_dose",
+        device_class=SensorDeviceClass.WEIGHT,
+        native_unit_of_measurement=UnitOfMass.GRAMS,
+        suggested_display_precision=1,
+        apps=_DECAID,
+        value_fn=lambda c: _number(c.data.details.get("target_dose")),
+    ),
+    DecentSensorEntityDescription(
+        key="target_yield",
+        translation_key="target_yield",
+        device_class=SensorDeviceClass.WEIGHT,
+        native_unit_of_measurement=UnitOfMass.GRAMS,
+        suggested_display_precision=1,
+        apps=_DECAID,
+        value_fn=lambda c: _number(c.data.details.get("target_yield")),
+    ),
+    DecentSensorEntityDescription(
+        key="grinder",
+        translation_key="grinder",
+        apps=_DECAID,
+        value_fn=lambda c: _text(c.data.details.get("grinder_model")),
+    ),
+    DecentSensorEntityDescription(
+        key="grinder_setting",
+        translation_key="grinder_setting",
+        apps=_DECAID,
+        value_fn=lambda c: _text(c.data.details.get("grinder_setting")),
     ),
     # Beans loaded in the app (DYE)
     DecentSensorEntityDescription(
@@ -358,7 +402,8 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
     DecentSensorEntityDescription(
         key="last_shot_enjoyment",
         translation_key="last_shot_enjoyment",
-        value_fn=_shot(lambda s: s.enjoyment),
+        # A whole 0-100 rating (Decaid's 8.5 is 85, not 85.0).
+        value_fn=_shot(lambda s: round(s.enjoyment) if s.enjoyment is not None else None),
     ),
     DecentSensorEntityDescription(
         key="last_shot_visualizer",

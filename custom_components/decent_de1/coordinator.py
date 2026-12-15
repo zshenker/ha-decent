@@ -371,8 +371,14 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         for a finished shot). Live shot values are shown at most at the
         live update rate (an option), other values (water, profile, battery) at most every 30 s.
         """
-        if self.data is None or (details := self.backend.pushed_details()) is None:
+        if self.data is None:
             return
+        details = self.backend.pushed_details()
+        if details is None:
+            if kind != PUSH_EXTRAS:
+                return
+            # No machine frame yet (or no machine): the last poll's state.
+            details = {**self.data.details, **self.backend.extras}
         now = time.monotonic()
         state = str(details.get("state") or "")
         if kind == PUSH_SHOT:
@@ -751,6 +757,58 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         self._power_target_until = time.monotonic() + POWER_CONFIRM_TIMEOUT
         self.async_update_listeners()
         await self.async_request_refresh()
+
+    # Decaid only ---------------------------------------------------------
+
+    @property
+    def wake_schedules(self) -> list[dict[str, Any]]:
+        """Decaid's wake schedules (id, time, days, enabled, keep_awake)."""
+        if self.data is None:
+            return []
+        schedules = self.data.value("wake_schedules")
+        return schedules if isinstance(schedules, list) else []
+
+    @callback
+    def _show_extras(self) -> None:
+        """Show values the app just confirmed, without waiting for a poll."""
+        if self.data is not None:
+            self.async_set_updated_data(
+                self._make_data({**self.data.details, **self.backend.extras})
+            )
+
+    async def async_update_schedule(self, schedule_id: str, changes: dict[str, Any]) -> None:
+        """Change a wake schedule."""
+        await self.backend.update_schedule(schedule_id, changes)
+        self._show_extras()
+
+    async def async_set_sleep_timeout(self, minutes: int) -> None:
+        """Set the auto-sleep timeout."""
+        await self.backend.set_sleep_timeout(minutes)
+        self._show_extras()
+
+    async def async_tare_scale(self) -> None:
+        """Zero the scale."""
+        await self.backend.tare_scale()
+
+    async def async_rate_shot(
+        self, shot_id: str | None, enjoyment: float | None, notes: str | None
+    ) -> str:
+        """Rate a shot (the last one by default); return its ID."""
+        if shot_id is None:
+            if self.last_shot is None:
+                raise DecentApiError("There is no shot to rate yet")
+            shot_id = self.last_shot.shot_id
+        await self.backend.rate_shot(shot_id, enjoyment, notes)
+        if enjoyment is not None:
+            async with self._lock:
+                if self.last_shot and self.last_shot.shot_id == shot_id:
+                    self.last_shot.enjoyment = enjoyment
+                for row in self.recent_brews:
+                    if row.get("shot_id") == shot_id:
+                        row["enjoyment"] = enjoyment
+                await self._async_save_store()
+            self.async_update_listeners()
+        return shot_id
 
     @property
     def power_target(self) -> bool | None:

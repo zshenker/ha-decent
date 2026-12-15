@@ -52,6 +52,11 @@ class DecentAuthError(DecentError):
 class DecentApiError(DecentError):
     """The tablet answered with an error or an unexpected payload."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        """Initialize the error, with the HTTP status when there was one."""
+        super().__init__(message)
+        self.status = status
+
 
 def _safe_segment(name: str) -> str:
     """Quote one path segment, refusing anything that could change the path."""

@@ -15,6 +15,7 @@ from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
+import voluptuous as vol
 
 from custom_components.decent_de1.api import DecentApiError, DecentConnectionError
 from custom_components.decent_de1.const import DOMAIN
@@ -22,7 +23,7 @@ from custom_components.decent_de1.models import parse_decaid_shot, water_ml
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .conftest import FakeTablet, NoDecaid
@@ -122,7 +123,14 @@ class FakeDecaid:
             # A skin adjusted the profile, so the hash matches no saved one.
             "profileHash": "profile:0000000000000000ffff",
             "profile": _profile("Filter3"),
-            "context": {"coffeeName": "Test Coffee", "coffeeRoaster": "Test Roaster"},
+            "context": {
+                "coffeeName": "Test Coffee",
+                "coffeeRoaster": "Test Roaster",
+                "targetDoseWeight": 18.0,
+                "targetYield": 36.0,
+                "grinderModel": "Test Grinder",
+                "grinderSetting": "2.5",
+            },
         }
         # Newest first, as Decaid lists them.
         self.shots: list[dict[str, Any]] = [
@@ -130,6 +138,27 @@ class FakeDecaid:
             _shot("uuid-1", "2026-12-13T08:28:51.643367-07:00"),
             _shot("de1app-1797092760", "2026-12-12T16:26:00.000Z"),
         ]
+        self.presence: dict[str, Any] = {
+            "userPresenceEnabled": True,
+            "sleepTimeoutMinutes": 120,
+            "schedules": [
+                {
+                    "id": "sched-1",
+                    "time": "07:30",
+                    "daysOfWeek": [],
+                    "enabled": True,
+                    "keepAwakeFor": 40,
+                },
+                {
+                    "id": "sched-2",
+                    "time": "06:15",
+                    "daysOfWeek": [6, 7],
+                    "enabled": False,
+                    "keepAwakeFor": None,
+                },
+            ],
+        }
+        self.scale: dict[str, Any] | None = None
         self.fail: Exception | None = None
         self.calls: list[tuple[str, Any]] = []
         # Live feeds stay shut unless a test opens them (an open feed never
@@ -137,6 +166,39 @@ class FakeDecaid:
         self.live = False
         # Open live feeds: channel -> (on_frame, on_connected).
         self.feeds: dict[str, tuple[Callable[[str, Any], None], Callable[[str, bool], None]]] = {}
+
+    async def get_presence(self) -> dict[str, Any]:
+        self._check()
+        return copy.deepcopy(self.presence)
+
+    async def update_presence(self, body: dict[str, Any]) -> None:
+        self._check()
+        self.calls.append(("update_presence", body))
+        self.presence.update(body)
+
+    async def update_schedule(self, schedule_id: str, body: dict[str, Any]) -> None:
+        self._check()
+        self.calls.append(("update_schedule", (schedule_id, body)))
+        for schedule in self.presence["schedules"]:
+            if schedule["id"] == schedule_id:
+                schedule.update(body)
+                return
+        raise DecentApiError("PUT schedule returned HTTP 404", 404)
+
+    async def get_scale_info(self) -> dict[str, Any] | None:
+        self._check()
+        return copy.deepcopy(self.scale)
+
+    async def tare_scale(self) -> None:
+        self._check()
+        if self.scale is None:
+            raise DecentApiError("PUT /api/v1/scale/tare returned HTTP 503", 503)
+        self.calls.append(("tare_scale", None))
+
+    async def update_shot(self, shot_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        self._check()
+        self.calls.append(("update_shot", (shot_id, body)))
+        return {}
 
     async def listen(
         self,
@@ -294,7 +356,7 @@ async def test_setup_asleep(
     assert _state(hass, "sensor.decent_de1_last_shot_ratio") == "2.0"
     assert _state(hass, "sensor.decent_de1_last_shot_duration") == "29.5"
     assert _state(hass, "sensor.decent_de1_last_shot_peak_pressure") == "9.2"
-    assert _state(hass, "sensor.decent_de1_last_shot_enjoyment") == "80.0"
+    assert _state(hass, "sensor.decent_de1_last_shot_enjoyment") == "80"
     assert _state(hass, "sensor.decent_de1_last_shot") == "2026-12-14T15:05:05+00:00"
 
     # The DE1 app's machine counters don't exist in Decaid.
@@ -664,3 +726,133 @@ async def test_live_feeds(
     # A feed that drops is noticed (polling carries on).
     decaid.drop("machine/snapshot")
     assert not config_entry.runtime_data.push_connected
+
+
+async def test_wake_schedules_and_auto_sleep(
+    hass: HomeAssistant,
+    setup_decaid: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Decaid's wake schedules can be switched and retimed; auto-sleep set."""
+    first = hass.states.get("switch.decent_de1_wake_schedule_1")
+    assert first.state == STATE_ON
+    assert first.attributes["time"] == "07:30"
+    assert first.attributes["days"][0] == "monday"
+    assert len(first.attributes["days"]) == 7
+    assert first.attributes["keep_awake_minutes"] == 40
+    second = hass.states.get("switch.decent_de1_wake_schedule_2")
+    assert second.state == STATE_OFF
+    assert second.attributes["days"] == ["saturday", "sunday"]
+    assert _state(hass, "time.decent_de1_wake_schedule_1_time") == "07:30:00"
+    assert _state(hass, "number.decent_de1_auto_sleep_after") == "120"
+
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": "switch.decent_de1_wake_schedule_1"}, blocking=True
+    )
+    assert ("update_schedule", ("sched-1", {"enabled": False})) in decaid.calls
+    assert _state(hass, "switch.decent_de1_wake_schedule_1") == STATE_OFF
+    await hass.services.async_call(
+        "time",
+        "set_value",
+        {"entity_id": "time.decent_de1_wake_schedule_2_time", "time": "06:45:00"},
+        blocking=True,
+    )
+    assert ("update_schedule", ("sched-2", {"time": "06:45"})) in decaid.calls
+    assert _state(hass, "time.decent_de1_wake_schedule_2_time") == "06:45:00"
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {"entity_id": "number.decent_de1_auto_sleep_after", "value": 30},
+        blocking=True,
+    )
+    assert ("update_presence", {"sleepTimeoutMinutes": 30}) in decaid.calls
+    assert _state(hass, "number.decent_de1_auto_sleep_after") == "30"
+
+    # A schedule added in Decaid appears; a deleted one becomes unavailable.
+    decaid.presence["schedules"].append(
+        {"id": "sched-3", "time": "12:00", "daysOfWeek": [3], "enabled": True}
+    )
+    del decaid.presence["schedules"][1]
+    await _tick(hass, freezer, 61)
+    assert _state(hass, "switch.decent_de1_wake_schedule_3") == STATE_ON
+    assert _state(hass, "switch.decent_de1_wake_schedule_2") == STATE_UNAVAILABLE
+
+    # Decaid refusing a change is an error for whoever made it.
+    decaid.fail = DecentApiError("PUT returned HTTP 500", 500)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": "switch.decent_de1_wake_schedule_1"}, blocking=True
+        )
+
+
+async def test_scale_and_recipe(
+    hass: HomeAssistant,
+    setup_decaid: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The scale's connection, battery and tare; the workflow's recipe."""
+    assert _state(hass, "binary_sensor.decent_de1_scale_connected") == STATE_OFF
+    assert _state(hass, "button.decent_de1_tare_scale") == STATE_UNAVAILABLE
+    assert _state(hass, "sensor.decent_de1_dose") == "18.0"
+    assert _state(hass, "sensor.decent_de1_target_yield") == "36.0"
+    assert _state(hass, "sensor.decent_de1_grinder") == "Test Grinder"
+    assert _state(hass, "sensor.decent_de1_grinder_setting") == "2.5"
+
+    decaid.scale = {"name": "Test Scale"}
+    await _tick(hass, freezer, 61)
+    assert _state(hass, "binary_sensor.decent_de1_scale_connected") == STATE_ON
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.decent_de1_tare_scale"}, blocking=True
+    )
+    assert ("tare_scale", None) in decaid.calls
+
+
+async def test_scale_battery_from_feed(
+    hass: HomeAssistant, config_entry: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """The scale's battery comes from its feed; disconnecting clears it."""
+    decaid.live = True
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    decaid.push("scale/snapshot", {"weight": 0.1, "weightFlow": 0.0, "battery": 81})
+    decaid.push("scale/snapshot", {"status": "connected"})
+    await hass.async_block_till_done()
+    assert _state(hass, "sensor.decent_de1_scale_battery") == "81"
+    assert _state(hass, "binary_sensor.decent_de1_scale_connected") == STATE_ON
+
+
+async def test_rate_shot(
+    hass: HomeAssistant, setup_decaid: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """Rating the last shot (0-100) stores 0-10 in Decaid and updates the sensors."""
+    result = await hass.services.async_call(
+        DOMAIN,
+        "rate_shot",
+        {"config_entry_id": setup_decaid.entry_id, "enjoyment": 85, "notes": "Sweet"},
+        blocking=True,
+        return_response=True,
+    )
+    assert result == {"shot_id": "uuid-2"}
+    assert (
+        "update_shot",
+        ("uuid-2", {"annotations": {"enjoyment": 8.5, "espressoNotes": "Sweet"}}),
+    ) in decaid.calls
+    assert _state(hass, "sensor.decent_de1_last_shot_enjoyment") == "85"
+    row = hass.states.get("sensor.decent_de1_recent_brews").attributes["shots"][0]
+    assert row["enjoyment"] == 85
+
+    # Another shot, by ID; a rating or notes is required.
+    await hass.services.async_call(
+        DOMAIN,
+        "rate_shot",
+        {"config_entry_id": setup_decaid.entry_id, "shot_id": "uuid-1", "enjoyment": 40},
+        blocking=True,
+    )
+    assert ("update_shot", ("uuid-1", {"annotations": {"enjoyment": 4.0}})) in decaid.calls
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN, "rate_shot", {"config_entry_id": setup_decaid.entry_id}, blocking=True
+        )

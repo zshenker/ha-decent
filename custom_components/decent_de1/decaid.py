@@ -77,7 +77,7 @@ class DecaidClient:
                 f"Error talking to Decaid at {self.base_url}: {describe_error(err)}"
             ) from None
         if status >= 400:
-            raise DecentApiError(f"{method} {path} returned HTTP {status}")
+            raise DecentApiError(f"{method} {path} returned HTTP {status}", status)
         if not text.strip():
             return None
         try:
@@ -169,6 +169,48 @@ class DecaidClient:
         if not DECAID_ID_RE.match(shot_id):
             raise ValueError(f"Invalid shot ID: {shot_id!r}")
         return await self._object(f"/api/v1/shots/{quote(shot_id, safe='')}", timeout=LONG_TIMEOUT)
+
+    async def update_shot(self, shot_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """PUT /api/v1/shots/{id}: change a shot's annotations (rating, notes)."""
+        if not DECAID_ID_RE.match(shot_id):
+            raise ValueError(f"Invalid shot ID: {shot_id!r}")
+        result = await self._request(
+            "PUT", f"/api/v1/shots/{quote(shot_id, safe='')}", json_body=body
+        )
+        return result if isinstance(result, dict) else {}
+
+    # Presence (wake schedules, auto-sleep) -------------------------------
+
+    async def get_presence(self) -> dict[str, Any]:
+        """GET /api/v1/presence/settings: auto-sleep timeout and wake schedules."""
+        return await self._object("/api/v1/presence/settings")
+
+    async def update_presence(self, body: dict[str, Any]) -> None:
+        """POST /api/v1/presence/settings (partial update)."""
+        await self._request("POST", "/api/v1/presence/settings", json_body=body)
+
+    async def update_schedule(self, schedule_id: str, body: dict[str, Any]) -> None:
+        """PUT /api/v1/presence/schedules/{id} (partial update)."""
+        if not DECAID_ID_RE.match(schedule_id):
+            raise ValueError(f"Invalid schedule ID: {schedule_id!r}")
+        await self._request(
+            "PUT", f"/api/v1/presence/schedules/{quote(schedule_id, safe='')}", json_body=body
+        )
+
+    # Scale ---------------------------------------------------------------
+
+    async def get_scale_info(self) -> dict[str, Any] | None:
+        """GET /api/v1/scale/info; None when no scale is connected (HTTP 503)."""
+        try:
+            return await self._object("/api/v1/scale/info")
+        except DecentApiError as err:
+            if err.status == 503:
+                return None
+            raise
+
+    async def tare_scale(self) -> None:
+        """PUT /api/v1/scale/tare."""
+        await self._request("PUT", "/api/v1/scale/tare")
 
     # Live feeds ----------------------------------------------------------
 

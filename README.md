@@ -60,6 +60,16 @@ These DE1 app extensions are optional (Decaid has these features built in):
 | **Refresh profiles** button | Re-reads every profile's title from the tablet. |
 | Bean roaster, bean, roast level, roast date | From DYE, or Decaid's coffee settings (roaster and bean only). Disabled by default. |
 
+With Decaid there are also:
+
+| Entity | Notes |
+| --- | --- |
+| **Wake schedule** switches, **Wake schedule time** | One of each per wake schedule in Decaid's presence settings, numbered in the order they were first seen. The switch turns the schedule on or off; its attributes list the days and how long it keeps the machine awake. The time entity changes when it wakes (in the tablet's time zone). Schedules added in Decaid appear on their own; deleted ones become unavailable. Add or delete schedules in Decaid. |
+| **Auto-sleep after** | Minutes the idle machine stays awake before Decaid puts it to sleep (0: never). |
+| **Dose**, **Target yield**, **Grinder**, **Grinder setting** | The next shot's recipe, from Decaid's workflow. |
+| **Scale connected**, **Scale battery** | The Bluetooth scale connected to Decaid. Its weight is only shown during a shot (as **Shot weight**), to avoid writing to the database while you weigh beans. |
+| **Tare scale** button | Zeroes the scale. Unavailable while no scale is connected. |
+
 Cleaning and calibration runs are saved as shots too. The event's `beverage_type` attribute (`espresso`, `filter`, `cleaning`, `calibrate`, and so on) lets automations skip them.
 
 ### Actions
@@ -73,6 +83,7 @@ Cleaning and calibration runs are saved as shots too. The event's `beverage_type
 | `decent_de1.get_shot` | Returns one shot's summary and, optionally, its full data with pressure, flow, weight and temperature curves. |
 | `decent_de1.plan_next_shot` | DE1 app only. Copies a past shot's beans, grinder and dose into the next shot. Needs DYE. |
 | `decent_de1.set_brew_count` | Sets the **Brews** total as of a shot (default: the newest). Newer shots are counted on top. |
+| `decent_de1.rate_shot` | Decaid only. Sets a shot's enjoyment (0-100, stored by Decaid as 0-10) and/or tasting notes. Rates the last shot unless you give a shot ID. Handy from a dashboard button right after a shot. |
 
 ### Example: a table of recent brews
 
@@ -94,7 +105,7 @@ content: >-
 
 ### Example: wake the machine on weekday mornings
 
-(Decaid can also do this itself: it has wake schedules under its presence settings.)
+(With Decaid, its own wake schedules do this without Home Assistant, and you can switch and retime them from Home Assistant: see the **Wake schedule** entities.)
 
 ```yaml
 automation:

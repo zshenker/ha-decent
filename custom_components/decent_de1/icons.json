@@ -3,6 +3,9 @@
     "button": {
       "refresh_profiles": {
         "default": "mdi:refresh"
+      },
+      "tare_scale": {
+        "default": "mdi:scale-balance"
       }
     },
     "event": {
@@ -20,6 +23,12 @@
         "default": "mdi:coffee-maker",
         "state": {
           "off": "mdi:coffee-maker-outline"
+        }
+      },
+      "wake_schedule": {
+        "default": "mdi:alarm",
+        "state": {
+          "off": "mdi:alarm-off"
         }
       }
     },
@@ -88,6 +97,33 @@
       },
       "recent_brews": {
         "default": "mdi:format-list-bulleted"
+      },
+      "target_dose": {
+        "default": "mdi:scale"
+      },
+      "target_yield": {
+        "default": "mdi:cup"
+      },
+      "grinder": {
+        "default": "mdi:cog"
+      },
+      "grinder_setting": {
+        "default": "mdi:tune-variant"
+      }
+    },
+    "binary_sensor": {
+      "scale_connected": {
+        "default": "mdi:scale"
+      }
+    },
+    "number": {
+      "sleep_timeout": {
+        "default": "mdi:timer-sand"
+      }
+    },
+    "time": {
+      "wake_schedule_time": {
+        "default": "mdi:clock-outline"
       }
     }
   },
@@ -112,6 +148,9 @@
     },
     "set_brew_count": {
       "service": "mdi:counter"
+    },
+    "rate_shot": {
+      "service": "mdi:star"
     }
   }
 }

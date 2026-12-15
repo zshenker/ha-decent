@@ -38,6 +38,7 @@ from .const import (
     DEFAULT_DECAID_PORT,
     DEFAULT_PORT,
     LOGGER,
+    SHOT_STATES,
 )
 from .decaid import DECAID_ID_RE, DecaidClient
 from .models import (
@@ -99,7 +100,30 @@ def _workflow_extras(workflow: Mapping[str, Any]) -> dict[str, Any]:
         "profile_title": profile.get("title"),
         "bean_brand": context.get("coffeeRoaster"),
         "bean_type": context.get("coffeeName"),
+        "target_dose": context.get("targetDoseWeight"),
+        "target_yield": context.get("targetYield"),
+        "grinder_model": context.get("grinderModel"),
+        "grinder_setting": context.get("grinderSetting"),
     }
+
+
+def _presence_extras(presence: Mapping[str, Any]) -> dict[str, Any]:
+    """The auto-sleep timeout and wake schedules, from Decaid's presence settings."""
+    schedules = [
+        {
+            "id": str(item["id"]),
+            "time": str(item.get("time") or ""),
+            "days": sorted(d for d in item.get("daysOfWeek") or [] if isinstance(d, int)),
+            "enabled": bool(item.get("enabled")),
+            "keep_awake": item.get("keepAwakeFor"),
+        }
+        for item in presence.get("schedules") or []
+        if isinstance(item, Mapping) and item.get("id")
+    ]
+    extras: dict[str, Any] = {"wake_schedules": schedules}
+    if isinstance(presence.get("sleepTimeoutMinutes"), int):
+        extras["sleep_timeout"] = presence["sleepTimeoutMinutes"]
+    return extras
 
 
 def _charging_extras(charging: Any) -> dict[str, Any]:
@@ -191,6 +215,29 @@ class Backend(ABC):
     async def plan_next_shot(self, shot_id: str) -> None:
         """Copy a shot's beans, grind and dose into the next shot."""
         raise DecentUnsupportedError("plan_next_shot")
+
+    # Decaid only ---------------------------------------------------------
+
+    async def rate_shot(self, shot_id: str, enjoyment: float | None, notes: str | None) -> None:
+        """Set a shot's enjoyment (0-100) and notes."""
+        raise DecentUnsupportedError("rate_shot")
+
+    async def update_schedule(self, schedule_id: str, changes: dict[str, Any]) -> None:
+        """Change a wake schedule (enabled, time)."""
+        raise DecentUnsupportedError("update_schedule")
+
+    async def set_sleep_timeout(self, minutes: int) -> None:
+        """Set how long the idle machine stays awake (0: no auto-sleep)."""
+        raise DecentUnsupportedError("set_sleep_timeout")
+
+    async def tare_scale(self) -> None:
+        """Zero the scale."""
+        raise DecentUnsupportedError("tare_scale")
+
+    @property
+    def extras(self) -> dict[str, Any]:
+        """Values read less often than the machine state."""
+        return {}
 
     # Live feeds ----------------------------------------------------------
 
@@ -482,6 +529,17 @@ class DecaidBackend(Backend):
             extras.update(_charging_extras(settings.get("chargingState")))
         except DecentError as err:
             LOGGER.debug("Could not read Decaid's settings: %s", err)
+        try:
+            extras.update(_presence_extras(await self.client.get_presence()))
+        except DecentError as err:
+            LOGGER.debug("Could not read Decaid's presence settings: %s", err)
+        try:
+            scale = await self.client.get_scale_info()
+            extras["scale_connected"] = scale is not None
+            if scale is None:
+                extras["scale_battery"] = None
+        except DecentError as err:
+            LOGGER.debug("Could not read Decaid's scale: %s", err)
         self._extras = extras
 
     # Live feeds ----------------------------------------------------------
@@ -531,10 +589,21 @@ class DecaidBackend(Backend):
             return PUSH_MACHINE
         if channel == "scale/snapshot":
             if "status" in data:
-                if data["status"] != "connected":
+                connected = data["status"] == "connected"
+                if not connected:
                     self._scale = None
-                return None
+                return self._set_extras(
+                    {"scale_connected": connected} | ({} if connected else {"scale_battery": None})
+                )
             self._scale = data
+            scale_extras: dict[str, Any] = {"scale_connected": True}
+            if isinstance(data.get("battery"), int):
+                scale_extras["scale_battery"] = data["battery"]
+            if self._pushed is not None and self._pushed.get("state") in SHOT_STATES:
+                # During a shot the weight matters; the battery can wait.
+                self._extras.update(scale_extras)
+            elif self._set_extras(scale_extras):
+                return PUSH_EXTRAS
             if self._pushed is not None:
                 self._pushed["espresso_weight"] = data.get("weight")
                 self._pushed["espresso_flow_weight"] = data.get("weightFlow")
@@ -563,11 +632,52 @@ class DecaidBackend(Backend):
                     return None
                 self._workflow_revision = revision
             extras = _workflow_extras(payload["workflow"])
+        return self._set_extras(extras)
+
+    def _set_extras(self, extras: dict[str, Any]) -> str | None:
         changed = {k: v for k, v in extras.items() if self._extras.get(k) != v}
         if not changed:
             return None
         self._extras.update(changed)
         return PUSH_EXTRAS
+
+    # Decaid only ---------------------------------------------------------
+
+    @property
+    def extras(self) -> dict[str, Any]:
+        """Water, workflow, battery, presence and scale values."""
+        return dict(self._extras)
+
+    async def rate_shot(self, shot_id: str, enjoyment: float | None, notes: str | None) -> None:
+        """PUT the shot's annotations (Decaid rates 0-10)."""
+        if not DECAID_ID_RE.match(shot_id):
+            raise DecentApiError(f"Not a Decaid shot ID: {shot_id}")
+        annotations: dict[str, Any] = {}
+        if enjoyment is not None:
+            annotations["enjoyment"] = round(enjoyment / 10, 1)
+        if notes is not None:
+            annotations["espressoNotes"] = notes
+        if annotations:
+            await self.client.update_shot(shot_id, {"annotations": annotations})
+
+    async def update_schedule(self, schedule_id: str, changes: dict[str, Any]) -> None:
+        """PUT the schedule, then read the schedules back."""
+        await self.client.update_schedule(schedule_id, changes)
+        self._extras.update(_presence_extras(await self.client.get_presence()))
+
+    async def set_sleep_timeout(self, minutes: int) -> None:
+        """POST the presence settings, then read them back."""
+        await self.client.update_presence({"sleepTimeoutMinutes": minutes})
+        self._extras.update(_presence_extras(await self.client.get_presence()))
+
+    async def tare_scale(self) -> None:
+        """PUT /api/v1/scale/tare."""
+        try:
+            await self.client.tare_scale()
+        except DecentApiError as err:
+            if err.status == 503:
+                raise DecentApiError("No scale is connected to Decaid", 503) from None
+            raise
 
     async def set_active(self, active: bool) -> None:
         """PUT /api/v1/machine/state/idle (wake) or /sleeping."""

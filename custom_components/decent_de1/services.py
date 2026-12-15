@@ -36,6 +36,8 @@ ATTR_INCLUDE_METADATA = "include_metadata"
 ATTR_INCLUDE_CONTENT = "include_content"
 ATTR_SELECT = "select"
 ATTR_COUNT = "count"
+ATTR_ENJOYMENT = "enjoyment"
+ATTR_NOTES = "notes"
 
 SERVICE_LIST_PROFILES = "list_profiles"
 SERVICE_GET_PROFILE = "get_profile"
@@ -44,6 +46,7 @@ SERVICE_LIST_SHOTS = "list_shots"
 SERVICE_GET_SHOT = "get_shot"
 SERVICE_PLAN_NEXT_SHOT = "plan_next_shot"
 SERVICE_SET_BREW_COUNT = "set_brew_count"
+SERVICE_RATE_SHOT = "rate_shot"
 
 _ENTRY = {vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string}
 
@@ -90,6 +93,17 @@ SCHEMAS: dict[str, vol.Schema] = {
             vol.Required(ATTR_COUNT): vol.All(vol.Coerce(int), vol.Range(min=0)),
             vol.Optional(ATTR_SHOT_ID): _SHOT_ID,
         }
+    ),
+    SERVICE_RATE_SHOT: vol.All(
+        vol.Schema(
+            {
+                **_ENTRY,
+                vol.Optional(ATTR_SHOT_ID): _SHOT_ID,
+                vol.Optional(ATTR_ENJOYMENT): vol.All(vol.Coerce(float), vol.Range(min=0, max=100)),
+                vol.Optional(ATTR_NOTES): cv.string,
+            }
+        ),
+        cv.has_at_least_one_key(ATTR_ENJOYMENT, ATTR_NOTES),
     ),
 }
 
@@ -255,6 +269,15 @@ async def _set_brew_count(
     return None
 
 
+async def _rate_shot(
+    hass: HomeAssistant, coordinator: DecentCoordinator, call: ServiceCall
+) -> ServiceResponse:
+    shot_id = await coordinator.async_rate_shot(
+        call.data.get(ATTR_SHOT_ID), call.data.get(ATTR_ENJOYMENT), call.data.get(ATTR_NOTES)
+    )
+    return {"shot_id": shot_id}
+
+
 HANDLERS: dict[str, tuple[_Handler, SupportsResponse]] = {
     SERVICE_LIST_PROFILES: (_list_profiles, SupportsResponse.ONLY),
     SERVICE_GET_PROFILE: (_get_profile, SupportsResponse.ONLY),
@@ -263,6 +286,7 @@ HANDLERS: dict[str, tuple[_Handler, SupportsResponse]] = {
     SERVICE_GET_SHOT: (_get_shot, SupportsResponse.ONLY),
     SERVICE_PLAN_NEXT_SHOT: (_plan_next_shot, SupportsResponse.NONE),
     SERVICE_SET_BREW_COUNT: (_set_brew_count, SupportsResponse.NONE),
+    SERVICE_RATE_SHOT: (_rate_shot, SupportsResponse.OPTIONAL),
 }
 
 

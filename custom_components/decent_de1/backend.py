@@ -535,9 +535,8 @@ class DecaidBackend(Backend):
             LOGGER.debug("Could not read Decaid's presence settings: %s", err)
         try:
             scale = await self.client.get_scale_info()
+            # The battery keeps its last reading while the scale is off.
             extras["scale_connected"] = scale is not None
-            if scale is None:
-                extras["scale_battery"] = None
         except DecentError as err:
             LOGGER.debug("Could not read Decaid's scale: %s", err)
         self._extras = extras
@@ -592,9 +591,7 @@ class DecaidBackend(Backend):
                 connected = data["status"] == "connected"
                 if not connected:
                     self._scale = None
-                return self._set_extras(
-                    {"scale_connected": connected} | ({} if connected else {"scale_battery": None})
-                )
+                return self._set_extras({"scale_connected": connected})
             self._scale = data
             scale_extras: dict[str, Any] = {"scale_connected": True}
             if isinstance(data.get("battery"), int):

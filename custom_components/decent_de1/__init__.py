@@ -6,14 +6,27 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers import config_entry_oauth2_flow, config_validation as cv
+from homeassistant.helpers import (
+    config_entry_oauth2_flow,
+    config_validation as cv,
+    entity_registry as er,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .api import DecentAuthError, DecentError
 from .backend import async_connect
-from .const import AUTH_METHOD_PASSWORD, CONF_AUTH_METHOD, DOMAIN, LOGGER
+from .const import (
+    APP_DECAID,
+    AUTH_METHOD_PASSWORD,
+    CONF_AUTH_METHOD,
+    DECAID_ONLY_KEYS,
+    DECAID_ONLY_PREFIXES,
+    DOMAIN,
+    LOGGER,
+)
 from .coordinator import DecentConfigEntry, DecentCoordinator
+from .sensor import SENSORS
 from .services import async_setup_services
 from .visualizer import (
     VisualizerAuthError,
@@ -69,8 +82,35 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.async_start_push()
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _async_remove_other_app_entities(hass, entry, backend.app)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
+
+
+def _entity_app(key: str) -> str | None:
+    """The only app that has the entity with this key (None: both)."""
+    if key in DECAID_ONLY_KEYS or key.startswith(DECAID_ONLY_PREFIXES):
+        return APP_DECAID
+    for description in SENSORS:
+        if description.key == key and description.apps is not None:
+            return next(iter(description.apps)) if len(description.apps) == 1 else None
+    return None
+
+
+def _async_remove_other_app_entities(hass: HomeAssistant, entry: ConfigEntry, app: str) -> None:
+    """Remove entities only the other app has, left from before the tablet switched.
+
+    Otherwise they stay behind as unavailable.
+    """
+    registry = er.async_get(hass)
+    prefix = f"{entry.entry_id}_"
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if not entity.unique_id.startswith(prefix):
+            continue
+        other = _entity_app(entity.unique_id.removeprefix(prefix))
+        if other is not None and other != app:
+            LOGGER.debug("Removing %s: the tablet no longer runs %s", entity.entity_id, other)
+            registry.async_remove(entity.entity_id)
 
 
 async def _async_setup_visualizer(hass: HomeAssistant, entry: ConfigEntry) -> bool:

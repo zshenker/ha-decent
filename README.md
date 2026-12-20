@@ -67,8 +67,10 @@ With Decaid there are also:
 | **Wake schedule** switches, **Wake schedule time** | One of each per wake schedule in Decaid's presence settings, numbered in the order they were first seen. The switch turns the schedule on or off; its attributes list the days and how long it keeps the machine awake. The time entity changes when it wakes (in the tablet's time zone). Schedules added in Decaid appear on their own; deleted ones become unavailable. Add or delete schedules in Decaid. |
 | **Auto-sleep after** | Minutes the idle machine stays awake before Decaid puts it to sleep (0: never). |
 | **Dose**, **Target yield**, **Grinder**, **Grinder setting** | The next shot's recipe, from Decaid's workflow. |
-| **Scale connected**, **Scale battery** | The Bluetooth scale connected to Decaid. Its weight is only shown during a shot (as **Shot weight**), to avoid writing to the database while you weigh beans. |
+| **Scale connected**, **Scale battery** | The Bluetooth scale connected to Decaid. Its weight is only shown during a shot (as **Shot weight**), to avoid writing to the database while you weigh beans. The battery keeps its last reading while the scale is off, also across restarts. |
 | **Tare scale** button | Zeroes the scale. Unavailable while no scale is connected. |
+
+Entities only one app has (for example the DE1 app's **Espresso count**, or Decaid's scale and wake schedules) are created only while the tablet runs that app, and removed when it switches to the other one.
 
 Cleaning and calibration runs are saved as shots too. The event's `beverage_type` attribute (`espresso`, `filter`, `cleaning`, `calibrate`, and so on) lets automations skip them.
 

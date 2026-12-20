@@ -14,6 +14,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
+    mock_restore_cache_with_extra_data,
 )
 import voluptuous as vol
 
@@ -22,7 +23,7 @@ from custom_components.decent_de1.const import DOMAIN
 from custom_components.decent_de1.models import parse_decaid_shot, water_ml
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
@@ -810,9 +811,12 @@ async def test_scale_and_recipe(
 
 
 async def test_scale_battery_from_feed(
-    hass: HomeAssistant, config_entry: MockConfigEntry, decaid: FakeDecaid
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
-    """The scale's battery comes from its feed; disconnecting clears it."""
+    """The scale's battery comes from its feed and stays when the scale disconnects."""
     decaid.live = True
     config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(config_entry.entry_id)
@@ -822,6 +826,56 @@ async def test_scale_battery_from_feed(
     await hass.async_block_till_done()
     assert _state(hass, "sensor.decent_de1_scale_battery") == "81"
     assert _state(hass, "binary_sensor.decent_de1_scale_connected") == STATE_ON
+
+    decaid.push("scale/snapshot", {"status": "disconnected"})
+    # The next poll shows it (pushed battery and scale changes are throttled).
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert _state(hass, "binary_sensor.decent_de1_scale_connected") == STATE_OFF
+    assert _state(hass, "sensor.decent_de1_scale_battery") == "81"
+
+
+async def test_scale_battery_restored(
+    hass: HomeAssistant, config_entry: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """After a restart, the scale's battery shows its last reading until the scale is back."""
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State("sensor.decent_de1_scale_battery", "64"),
+                {"native_value": 64, "native_unit_of_measurement": "%"},
+            )
+        ],
+    )
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _state(hass, "binary_sensor.decent_de1_scale_connected") == STATE_OFF
+    assert _state(hass, "sensor.decent_de1_scale_battery") == "64"
+
+
+async def test_removes_de1app_entities(
+    hass: HomeAssistant, config_entry: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """Entities only the DE1 app has are removed once the tablet runs Decaid."""
+    config_entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    for key in ("espresso_count", "steaming_count", "water_level"):
+        registry.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            f"{config_entry.entry_id}_{key}",
+            config_entry=config_entry,
+            suggested_object_id=f"decent_de1_{key}",
+        )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert registry.async_get("sensor.decent_de1_espresso_count") is None
+    assert registry.async_get("sensor.decent_de1_steaming_count") is None
+    # Both apps have the water level: it stays.
+    assert registry.async_get("sensor.decent_de1_water_level") is not None
 
 
 async def test_rate_shot(

@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -113,6 +114,8 @@ class DecentSensorEntityDescription(SensorEntityDescription):
     attr_fn: Callable[[DecentCoordinator], dict[str, Any] | None] | None = None
     # The apps that report this value (None: both).
     apps: frozenset[str] | None = None
+    # Keep the last value while the source is away, also across restarts.
+    restore: bool = False
 
 
 def _visualizer_short(shot: ShotSummary) -> str | None:
@@ -222,6 +225,8 @@ SENSORS: tuple[DecentSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         entity_category=EntityCategory.DIAGNOSTIC,
         apps=_DECAID,
+        # The scale is only on around shots; show its last reading meanwhile.
+        restore=True,
         value_fn=lambda c: _int(c.data.details.get("scale_battery")),
     ),
     # Decaid's workflow: the next shot's recipe
@@ -439,7 +444,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     app = coordinator.backend.app
     async_add_entities(
-        DecentSensor(coordinator, description)
+        (DecentRestoredSensor if description.restore else DecentSensor)(coordinator, description)
         for description in SENSORS
         if description.apps is None or app in description.apps
     )
@@ -472,3 +477,23 @@ class DecentSensor(DecentEntity, SensorEntity):
         if self.entity_description.attr_fn is None:
             return None
         return self.entity_description.attr_fn(self.coordinator)
+
+
+class DecentRestoredSensor(DecentSensor, RestoreSensor):
+    """A sensor that keeps its last value while the source is away."""
+
+    _last_value: StateType | datetime = None
+
+    async def async_added_to_hass(self) -> None:
+        """Start from the value before the restart."""
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_sensor_data()) is not None:
+            self._last_value = last.native_value
+
+    @property
+    def native_value(self) -> StateType | datetime:
+        """Return the sensor value, or the last one seen."""
+        value = self.entity_description.value_fn(self.coordinator)
+        if value is not None:
+            self._last_value = value
+        return self._last_value

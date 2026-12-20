@@ -283,3 +283,30 @@ async def test_power_switch_gives_up_after_timeout(
         await _tick(hass, freezer, 2)
     assert hass.states.get("switch.decent_de1_power").state == STATE_OFF
     assert setup_integration.runtime_data.update_interval == timedelta(seconds=60)
+
+
+async def test_removes_decaid_entities(
+    hass: HomeAssistant, config_entry: MockConfigEntry, tablet: FakeTablet
+) -> None:
+    """Entities only Decaid has are removed once the tablet runs the DE1 app."""
+    config_entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    for domain, key in (
+        ("sensor", "scale_battery"),
+        ("button", "tare_scale"),
+        ("switch", "wake_schedule_abc_enabled"),
+        ("switch", "power"),
+    ):
+        registry.async_get_or_create(
+            domain,
+            DOMAIN,
+            f"{config_entry.entry_id}_{key}",
+            config_entry=config_entry,
+            suggested_object_id=f"decent_de1_{key}",
+        )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get("sensor.decent_de1_scale_battery") is None
+    assert registry.async_get("button.decent_de1_tare_scale") is None
+    assert registry.async_get("switch.decent_de1_wake_schedule_abc_enabled") is None
+    assert registry.async_get("switch.decent_de1_power") is not None

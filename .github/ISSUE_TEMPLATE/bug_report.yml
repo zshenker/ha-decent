@@ -1,0 +1,60 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Machine model
+      placeholder: DE1Pro, DE1XL, ...
+    validations:
+      required: true
+  - type: dropdown
+    id: app
+    attributes:
+      label: App on the tablet
+      options:
+        - Decaid
+        - DE1 app with the Advanced REST API extension
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: App version
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration version
+      placeholder: "1.3.1"
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      placeholder: "2026.12.3"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: >-
+        In Settings > Devices & services > Decent Espresso, choose Download
+        diagnostics from the DE1's three-dot menu, then drag the file here.
+        Look through it first: issues are public.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Any lines mentioning decent_de1 from Settings > System > Logs.
+      render: text

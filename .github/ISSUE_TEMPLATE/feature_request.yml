@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest something to add or change
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: The thing you want to do matters more than how it should work.
+    validations:
+      required: true
+  - type: dropdown
+    id: app
+    attributes:
+      label: App on the tablet
+      options:
+        - Decaid
+        - DE1 app with the Advanced REST API extension
+        - Either

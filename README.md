@@ -21,7 +21,7 @@ This is a community project. It isn't made or supported by Decent Espresso.
 ## Requirements
 
 - On the tablet, one of:
-  - **Decaid** (tested with 0.9.4). Its API is on port 8080 and needs no setup.
+  - **Decaid** (tested with 0.9.4 and 0.9.6 beta). Its API is on port 8080 and needs no setup.
   - **The DE1 app** with the **Advanced REST API** extension installed and enabled. Copy its files to the app's `plugins/advanced_rest_api` folder and enable it under Settings > App > Extensions. See the [extension's instructions](https://github.com/randomcoffeesnob/decent-advanced-rest-api#how-to-use-it). It serves on port 8888 by default.
 - The tablet on the same network as Home Assistant, with a fixed IP address (a DHCP reservation works).
 - Home Assistant 2026.1 or newer.
@@ -36,7 +36,9 @@ These DE1 app extensions are optional (Decaid has these features built in):
 
 ## Installation
 
-1. In Home Assistant, go to **Settings > Marketplace** and search for **Decent Espresso**. If it isn't listed yet, add this repository as a custom repository from the Marketplace's three-dot menu: `https://github.com/zshenker/ha-decent` (type: Integration).
+1. Find **Decent Espresso**:
+   - Home Assistant 2026.11 or newer: go to **Settings > Marketplace** and search for it.
+   - Older versions: install [HACS](https://hacs.xyz), open it and search for it there.
 2. Install **Decent Espresso** and restart Home Assistant.
 3. Go to **Settings > Devices & services > Add integration > Decent Espresso**, choose **A Decent DE1 machine**, and enter the tablet's IP address. Leave the ports at 8080 (Decaid) and 8888 (DE1 app) and the key empty, unless you changed them.
 
@@ -130,8 +132,6 @@ To link shots to Visualizer, add the integration again, choose **A Visualizer.co
 
 After each shot, the integration looks for it on Visualizer by its start time (after 1, 5 and 15 minutes). Free Visualizer accounts only list shots from the last month, which is fine for new shots. If the password changes, Home Assistant asks for the new one.
 
-Sign-in with a Visualizer sign-in page (OAuth) is also supported. It appears as a second option once the integration includes a registered Visualizer app.
-
 ## How often it updates
 
 **DE1 app:** the tablet is asked for updates every 60 seconds while the machine sleeps, every 15 seconds while it's awake and idle, and at the live update rate (below) while a shot, steam or hot water is running. Profile titles are read once and then cached.
@@ -166,6 +166,12 @@ If the app stops answering and the other app answers instead, the integration re
 - No commands for steam, hot water or flush, or for machine settings.
 - Decaid shots imported from the DE1 app are matched by time, so a Brews count kept under the DE1 app doesn't count them again.
 - Shot times are taken from each shot's timestamp, so they're correct even if the tablet's time zone is wrong.
+
+## Help and feedback
+
+Found a bug or have an idea? [Open an issue](https://github.com/zshenker/ha-decent/issues/new/choose). For bugs, attach the diagnostics file: **Settings > Devices & services > Decent Espresso**, then **Download diagnostics** from the DE1's three-dot menu.
+
+Tested on a DE1Pro. Reports from other models are welcome.
 
 ## Development
 

@@ -1,2 +1,5 @@
 pytest-homeassistant-custom-component==0.13.375
+# The test kit patches habluetooth.util.recover_adapter, which newer versions
+# removed. Unpin when the kit is updated.
+habluetooth==7.2.2
 ruff

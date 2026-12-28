@@ -7,6 +7,10 @@ A Home Assistant integration for the [Decent Espresso](https://decentespresso.co
 
 The integration finds out which one is running, and follows if you switch between them.
 
+![A Home Assistant dashboard with the DE1's power, state, profile, water level and wake schedule, and the last shot's numbers](https://raw.githubusercontent.com/zshenker/ha-decent/main/images/dashboard.png)
+
+*An example dashboard, built with Home Assistant's standard cards.*
+
 It can:
 
 - Wake the machine or put it to sleep, for example on a schedule.

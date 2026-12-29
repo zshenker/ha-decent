@@ -132,6 +132,13 @@ class FakeDecaid:
                 "grinderModel": "Test Grinder",
                 "grinderSetting": "2.5",
             },
+            "steamSettings": {
+                "targetTemperature": 150,
+                "duration": 50,
+                "flow": 0.8,
+                "stopAtTemperature": 0.0,
+            },
+            "hotWaterData": {"targetTemperature": 75, "duration": 30, "volume": 50, "flow": 10.0},
         }
         # Newest first, as Decaid lists them.
         self.shots: list[dict[str, Any]] = [
@@ -264,7 +271,12 @@ class FakeDecaid:
     async def update_workflow(self, patch_: dict[str, Any]) -> dict[str, Any]:
         self._check()
         self.calls.append(("update_workflow", patch_))
-        self.workflow.update(copy.deepcopy(patch_))
+        for key, value in copy.deepcopy(patch_).items():
+            # Decaid merges sections, keeping fields that aren't sent.
+            if key != "profile" and isinstance(value, dict):
+                self.workflow[key] = {**self.workflow.get(key, {}), **value}
+            else:
+                self.workflow[key] = value
         return self.workflow
 
     async def list_profiles(self) -> list[dict[str, Any]]:
@@ -910,3 +922,104 @@ async def test_rate_shot(
         await hass.services.async_call(
             DOMAIN, "rate_shot", {"config_entry_id": setup_decaid.entry_id}, blocking=True
         )
+
+
+@pytest.mark.parametrize(
+    ("state", "stops"),
+    [
+        ("espresso", True),
+        ("steam", True),
+        ("hotWater", True),
+        ("flush", True),
+        ("descaling", True),
+        ("sleeping", False),
+        ("idle", False),
+        ("heating", False),
+        ("fwUpgrade", False),
+    ],
+)
+async def test_stop(
+    hass: HomeAssistant, setup_decaid: MockConfigEntry, decaid: FakeDecaid, state: str, stops: bool
+) -> None:
+    """Stop ends what is running, by the machine's state now; it never wakes the machine."""
+    # Home Assistant still has the state from setup (asleep).
+    decaid.state["state"] = {"state": state, "substate": "idle"}
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.decent_de1_stop"}, blocking=True
+    )
+    assert (("set_state", "idle") in decaid.calls) is stops
+
+
+async def test_stop_fails(
+    hass: HomeAssistant, setup_decaid: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """A stop that didn't reach the machine is an error."""
+    decaid.fail = DecentConnectionError("no answer")
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "button", "press", {"entity_id": "button.decent_de1_stop"}, blocking=True
+        )
+
+
+@pytest.mark.parametrize(
+    ("entity", "before", "value", "patch_", "after"),
+    [
+        (
+            "steam_target_temperature",
+            "150",
+            145,
+            ("steamSettings", "targetTemperature", 145),
+            "145",
+        ),
+        ("steam_duration", "50", 60, ("steamSettings", "duration", 60), "60"),
+        ("steam_flow", "0.8", 1.2, ("steamSettings", "flow", 1.2), "1.2"),
+        ("hot_water_temperature", "75", 80, ("hotWaterData", "targetTemperature", 80), "80"),
+        ("hot_water_volume", "50", 120, ("hotWaterData", "volume", 120), "120"),
+        ("hot_water_duration", "30", 40, ("hotWaterData", "duration", 40), "40"),
+        ("hot_water_flow", "10.0", 6.5, ("hotWaterData", "flow", 6.5), "6.5"),
+    ],
+)
+async def test_steam_and_hot_water_settings(
+    hass: HomeAssistant,
+    setup_decaid: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
+    entity: str,
+    before: str,
+    value: float,
+    patch_: tuple[str, str, float],
+    after: str,
+) -> None:
+    """Each setting is read from the workflow, and changed without touching the others."""
+    entity_id = f"number.decent_de1_{entity}"
+    assert _state(hass, entity_id) == before
+    others = {k: v for k, v in decaid.workflow[patch_[0]].items() if k != patch_[1]}
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": entity_id, "value": value}, blocking=True
+    )
+    (sent,) = [body for name, body in decaid.calls if name == "update_workflow"]
+    assert sent == {patch_[0]: {patch_[1]: patch_[2]}}
+    assert type(sent[patch_[0]][patch_[1]]) is type(patch_[2])
+    assert _state(hass, entity_id) == after
+    assert others.items() <= decaid.workflow[patch_[0]].items()
+    await _tick(hass, freezer, 61)
+    assert _state(hass, entity_id) == after
+
+
+async def test_steam_settings_limits_and_off(
+    hass: HomeAssistant,
+    setup_decaid: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Too hot or too cold is refused; steam turned off in Decaid shows as 0."""
+    entity_id = "number.decent_de1_steam_target_temperature"
+    for value in (134, 161):
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                "number", "set_value", {"entity_id": entity_id, "value": value}, blocking=True
+            )
+    assert not [c for c in decaid.calls if c[0] == "update_workflow"]
+    decaid.workflow["steamSettings"]["targetTemperature"] = 0
+    await _tick(hass, freezer, 61)
+    assert _state(hass, entity_id) == "0"

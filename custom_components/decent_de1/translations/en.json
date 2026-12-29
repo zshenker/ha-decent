@@ -139,6 +139,9 @@
       },
       "tare_scale": {
         "name": "Tare scale"
+      },
+      "stop": {
+        "name": "Stop"
       }
     },
     "event": {
@@ -321,6 +324,27 @@
     "number": {
       "sleep_timeout": {
         "name": "Auto-sleep after"
+      },
+      "steam_target_temperature": {
+        "name": "Steam target temperature"
+      },
+      "steam_duration": {
+        "name": "Steam duration"
+      },
+      "steam_flow": {
+        "name": "Steam flow"
+      },
+      "hot_water_temperature": {
+        "name": "Hot water temperature"
+      },
+      "hot_water_volume": {
+        "name": "Hot water volume"
+      },
+      "hot_water_duration": {
+        "name": "Hot water duration"
+      },
+      "hot_water_flow": {
+        "name": "Hot water flow"
       }
     },
     "time": {

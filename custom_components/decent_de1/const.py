@@ -22,7 +22,21 @@ CONF_LIVE_INTERVAL: Final = "live_interval"
 APP_DECAID: Final = "decaid"
 APP_DE1APP: Final = "de1app"
 # Entities only Decaid has, beyond its sensors (those say so in sensor.py).
-DECAID_ONLY_KEYS: Final = frozenset({"scale_connected", "sleep_timeout", "tare_scale"})
+DECAID_ONLY_KEYS: Final = frozenset(
+    {
+        "scale_connected",
+        "sleep_timeout",
+        "stop",
+        "tare_scale",
+        "steam_target_temperature",
+        "steam_duration",
+        "steam_flow",
+        "hot_water_temperature",
+        "hot_water_volume",
+        "hot_water_duration",
+        "hot_water_flow",
+    }
+)
 DECAID_ONLY_PREFIXES: Final = ("wake_schedule_",)
 DEFAULT_PORT: Final = 8888
 DEFAULT_DECAID_PORT: Final = 8080
@@ -115,6 +129,21 @@ DECAID_STATE_MAP: Final[dict[str, str]] = {
     "error": "FatalError",
     "fwUpgrade": "FWUpgrade",
 }
+
+# Decaid's states that the Stop button ends. In any other state it does nothing:
+# stopping means asking for idle, which would wake a sleeping machine.
+DECAID_STOPPABLE_STATES: Final = frozenset(
+    {
+        "espresso",
+        "steam",
+        "hotWater",
+        "flush",
+        "steamRinse",
+        "skipStep",
+        "cleaning",
+        "descaling",
+    }
+)
 
 # Water tank height (mm, plus the DE1 app's 5 mm sensor offset) to millilitres:
 # the DE1 app's water_tank_level_to_milliliters table. Decaid reports the raw

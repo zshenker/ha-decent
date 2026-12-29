@@ -18,6 +18,7 @@ It can:
 - Show live pressure, flow and weight while a shot is pulling.
 - Show the last shot's numbers, and fire an event when a new shot is saved.
 - Change the active profile.
+- Stop a shot, steam or hot water, and change the steam and hot water settings (with Decaid).
 - Link each shot to its page on [Visualizer.coffee](https://visualizer.coffee) (optional).
 
 This is a community project. It isn't made or supported by Decent Espresso.
@@ -75,6 +76,9 @@ With Decaid there are also:
 | **Dose**, **Target yield**, **Grinder**, **Grinder setting** | The next shot's recipe, from Decaid's workflow. |
 | **Scale connected**, **Scale battery** | The Bluetooth scale connected to Decaid. Its weight is only shown during a shot (as **Shot weight**), to avoid writing to the database while you weigh beans. The battery keeps its last reading while the scale is off, also across restarts. |
 | **Tare scale** button | Zeroes the scale. Unavailable while no scale is connected. |
+| **Stop** button | Stops the shot, steam, hot water, flush, cleaning or descaling that is running. Does nothing otherwise, so it never wakes a sleeping machine. |
+| **Steam target temperature**, **duration**, **flow** | Decaid's steam settings. A temperature of 0 means steam is turned off in Decaid; setting 135 °C or more turns it on. |
+| **Hot water temperature**, **volume**, **duration**, **flow** | Decaid's hot water settings. |
 
 Entities only one app has (for example the DE1 app's **Espresso count**, or Decaid's scale and wake schedules) are created only while the tablet runs that app, and removed when it switches to the other one.
 
@@ -167,7 +171,7 @@ If the app stops answering and the other app answers instead, the integration re
 ## Notes and limits
 
 - Both apps serve plain HTTP on your network. Decaid's machine API has no authentication; the DE1 app's extension can use a key, which is sent in the URL. Keep the tablet on a trusted network.
-- No commands for steam, hot water or flush, or for machine settings.
+- It can't start a shot, steam, hot water or a flush, on purpose: they run hot water or steam, so someone should be at the machine.
 - Decaid shots imported from the DE1 app are matched by time, so a Brews count kept under the DE1 app doesn't count them again.
 - Shot times are taken from each shot's timestamp, so they're correct even if the tablet's time zone is wrong.
 

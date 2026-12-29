@@ -35,6 +35,7 @@ from .const import (
     CONF_DECAID_PORT,
     DECAID_SKIN_PORT,
     DECAID_STATE_MAP,
+    DECAID_STOPPABLE_STATES,
     DEFAULT_DECAID_PORT,
     DEFAULT_PORT,
     LOGGER,
@@ -91,8 +92,20 @@ PUSH_CHANNELS = (
 )
 
 
+# Steam and hot water settings: our key -> (section, field) in Decaid's workflow.
+WORKFLOW_SETTINGS: dict[str, tuple[str, str]] = {
+    "steam_target_temperature": ("steamSettings", "targetTemperature"),
+    "steam_duration": ("steamSettings", "duration"),
+    "steam_flow": ("steamSettings", "flow"),
+    "hot_water_temperature": ("hotWaterData", "targetTemperature"),
+    "hot_water_volume": ("hotWaterData", "volume"),
+    "hot_water_duration": ("hotWaterData", "duration"),
+    "hot_water_flow": ("hotWaterData", "flow"),
+}
+
+
 def _workflow_extras(workflow: Mapping[str, Any]) -> dict[str, Any]:
-    """The active profile and coffee, from Decaid's workflow."""
+    """The active profile, coffee, and steam and water settings, from Decaid's workflow."""
     profile = workflow.get("profile") or {}
     context = workflow.get("context") or {}
     return {
@@ -104,6 +117,10 @@ def _workflow_extras(workflow: Mapping[str, Any]) -> dict[str, Any]:
         "target_yield": context.get("targetYield"),
         "grinder_model": context.get("grinderModel"),
         "grinder_setting": context.get("grinderSetting"),
+        **{
+            key: (workflow.get(section) or {}).get(name)
+            for key, (section, name) in WORKFLOW_SETTINGS.items()
+        },
     }
 
 
@@ -233,6 +250,14 @@ class Backend(ABC):
     async def tare_scale(self) -> None:
         """Zero the scale."""
         raise DecentUnsupportedError("tare_scale")
+
+    async def stop(self) -> None:
+        """Stop the shot, steam, water or flush that is running, if any."""
+        raise DecentUnsupportedError("stop")
+
+    async def set_workflow_setting(self, key: str, value: float) -> None:
+        """Change a steam or hot water setting (a WORKFLOW_SETTINGS key)."""
+        raise DecentUnsupportedError("set_workflow_setting")
 
     @property
     def extras(self) -> dict[str, Any]:
@@ -675,6 +700,24 @@ class DecaidBackend(Backend):
             if err.status == 503:
                 raise DecentApiError("No scale is connected to Decaid", 503) from None
             raise
+
+    async def stop(self) -> None:
+        """PUT /api/v1/machine/state/idle, only while something is running.
+
+        The state is read now: ours may be seconds old, and asking a sleeping
+        machine for idle would wake it.
+        """
+        state = (await self.client.get_state())["state"].get("state")
+        if state in DECAID_STOPPABLE_STATES:
+            await self.client.set_state("idle")
+        else:
+            LOGGER.debug("Nothing to stop: the machine is %s", state)
+
+    async def set_workflow_setting(self, key: str, value: float) -> None:
+        """PUT one field of the workflow; Decaid keeps the others."""
+        section, name = WORKFLOW_SETTINGS[key]
+        await self.client.update_workflow({section: {name: value}})
+        self._extras[key] = value
 
     async def set_active(self, active: bool) -> None:
         """PUT /api/v1/machine/state/idle (wake) or /sleeping."""

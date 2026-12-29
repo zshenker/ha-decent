@@ -19,11 +19,11 @@ async def async_setup_entry(
     entry: DecentConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up DE1 buttons (and Decaid's scale tare)."""
+    """Set up DE1 buttons (Stop and the scale's tare: Decaid only)."""
     coordinator = entry.runtime_data
     buttons: list[ButtonEntity] = [DecentRefreshProfilesButton(coordinator)]
     if coordinator.backend.app == APP_DECAID:
-        buttons.append(TareScaleButton(coordinator))
+        buttons += [StopButton(coordinator), TareScaleButton(coordinator)]
     async_add_entities(buttons)
 
 
@@ -40,6 +40,24 @@ class DecentRefreshProfilesButton(DecentEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Refresh the profile list and titles."""
         await self.coordinator.async_refresh_profiles(force=True)
+
+
+class StopButton(DecentEntity, ButtonEntity):
+    """Stop the shot, steam, water or flush that is running.
+
+    It isn't made unavailable while the machine is idle: Home Assistant drops
+    presses of unavailable buttons, and its state can lag the machine's.
+    """
+
+    _attr_translation_key = "stop"
+
+    def __init__(self, coordinator: DecentCoordinator) -> None:
+        """Initialize the button."""
+        super().__init__(coordinator, "stop")
+
+    async def async_press(self) -> None:
+        """Stop (does nothing when nothing is running)."""
+        await run_command(self.coordinator.async_stop())
 
 
 class TareScaleButton(DecentEntity, ButtonEntity):

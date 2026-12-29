@@ -6,6 +6,9 @@
       },
       "tare_scale": {
         "default": "mdi:scale-balance"
+      },
+      "stop": {
+        "default": "mdi:stop-circle"
       }
     },
     "event": {
@@ -119,6 +122,27 @@
     "number": {
       "sleep_timeout": {
         "default": "mdi:timer-sand"
+      },
+      "steam_target_temperature": {
+        "default": "mdi:thermometer-high"
+      },
+      "steam_duration": {
+        "default": "mdi:timer-outline"
+      },
+      "steam_flow": {
+        "default": "mdi:kettle-steam"
+      },
+      "hot_water_temperature": {
+        "default": "mdi:thermometer-water"
+      },
+      "hot_water_volume": {
+        "default": "mdi:cup-water"
+      },
+      "hot_water_duration": {
+        "default": "mdi:timer-outline"
+      },
+      "hot_water_flow": {
+        "default": "mdi:water"
       }
     },
     "time": {

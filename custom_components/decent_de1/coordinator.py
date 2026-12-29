@@ -790,6 +790,16 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         """Zero the scale."""
         await self.backend.tare_scale()
 
+    async def async_stop(self) -> None:
+        """Stop the shot, steam, water or flush that is running, if any."""
+        await self.backend.stop()
+        await self.async_request_refresh()
+
+    async def async_set_workflow_setting(self, key: str, value: float) -> None:
+        """Change a steam or hot water setting."""
+        await self.backend.set_workflow_setting(key, value)
+        self._show_extras()
+
     async def async_rate_shot(
         self, shot_id: str | None, enjoyment: float | None, notes: str | None
     ) -> str:

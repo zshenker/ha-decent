@@ -21,6 +21,7 @@ import voluptuous as vol
 from custom_components.decent_de1.api import DecentApiError, DecentConnectionError
 from custom_components.decent_de1.const import DOMAIN
 from custom_components.decent_de1.models import parse_decaid_shot, water_ml
+from custom_components.decent_de1.visualizer import VisualizerClient
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
@@ -1078,3 +1079,65 @@ async def test_power_on_right_after_off(
         ("set_state", "sleeping"),
         ("set_state", "idle"),
     ]
+
+
+URL = "https://visualizer.coffee/shots/"
+
+
+async def test_recent_brews_follow_changes(
+    hass: HomeAssistant,
+    setup_decaid: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A weight, rating or link that changes in Decaid later reaches the table and last shot."""
+    rows = hass.states.get("sensor.decent_de1_recent_brews").attributes["shots"]
+    assert [row["visualizer_url"] for row in rows] == [None, None, None]
+    duration = rows[0]["duration"]
+
+    decaid.shots[0]["annotations"].update(actualYield=37.2, enjoyment=9)
+    decaid.shots[0]["annotations"]["extras"] = {"visualizerId": "v-new"}
+    decaid.shots[2]["annotations"]["extras"] = {"visualizerId": "v-old"}
+    await _tick(hass, freezer, 901)
+
+    rows = hass.states.get("sensor.decent_de1_recent_brews").attributes["shots"]
+    assert [row["visualizer_url"] for row in rows] == [f"{URL}v-new", None, f"{URL}v-old"]
+    assert (rows[0]["drink_weight"], rows[0]["ratio"]) == (37.2, 2.07)
+    assert rows[0]["enjoyment"] == 90
+    assert rows[0]["duration"] == duration  # the list has no duration: kept
+    assert _state(hass, "sensor.decent_de1_last_shot_weight") == "37.2"
+    link = hass.states.get("sensor.decent_de1_last_shot_on_visualizer")
+    assert link.attributes["url"] == f"{URL}v-new"
+
+    # Nothing changed: the store isn't written again.
+    with patch.object(setup_decaid.runtime_data, "_async_save_store") as save:
+        await _tick(hass, freezer, 901)
+    save.assert_not_called()
+
+
+async def test_new_shot_linked_by_decaid(
+    hass: HomeAssistant,
+    setup_decaid: MockConfigEntry,
+    decaid: FakeDecaid,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Decaid uploads a shot just after saving it: linked a minute later, with an event."""
+    decaid.shots.insert(0, _shot("uuid-3", "2026-12-14T10:00:00-07:00", measurements=True))
+    await _tick(hass, freezer, 901)
+    event = hass.states.get("event.decent_de1_shot")
+    assert event.attributes["event_type"] == "shot_completed"
+
+    decaid.shots[0]["annotations"]["extras"] = {"visualizerId": "v-3"}
+    await _tick(hass, freezer, 61)
+    event = hass.states.get("event.decent_de1_shot")
+    assert event.attributes["event_type"] == "visualizer_linked"
+    rows = hass.states.get("sensor.decent_de1_recent_brews").attributes["shots"]
+    assert rows[0]["shot_id"] == "uuid-3"
+    assert rows[0]["visualizer_url"] == f"{URL}v-3"
+
+
+def test_visualizer_match_closest() -> None:
+    """Decaid's start time is a few seconds before Visualizer's; the closest shot wins."""
+    items = [{"id": "far", "clock": 1010}, {"id": "near", "clock": 1005}, {"id": "bad"}]
+    assert VisualizerClient.match(items, 1000.4) == "near"
+    assert VisualizerClient.match(items, 1040) is None

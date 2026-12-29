@@ -36,8 +36,9 @@ from .const import (
 )
 
 TIMEOUT = 20
-# Start times can differ by a second between the app and Visualizer's parser.
-CLOCK_TOLERANCE = 2
+# How far apart (seconds) a shot's start may be here and on Visualizer. Decaid's
+# time is some 5 s before the first measurement, which Visualizer goes by.
+CLOCK_TOLERANCE = 15
 
 
 class VisualizerError(Exception):
@@ -104,14 +105,17 @@ class VisualizerClient:
 
     @staticmethod
     def match(items: list[dict[str, Any]], clock: float) -> str | None:
-        """Return the ID of the shot in ``items`` that started at ``clock``."""
+        """Return the ID of the shot in ``items`` that started closest to ``clock``."""
+        best: tuple[int, str] | None = None
         for item in items:
             try:
-                if abs(int(item["clock"]) - int(clock)) <= CLOCK_TOLERANCE:
-                    return str(item["id"])
+                apart = abs(int(item["clock"]) - int(clock))
+                shot_id = str(item["id"])
             except (KeyError, TypeError, ValueError):
                 continue
-        return None
+            if apart <= CLOCK_TOLERANCE and (best is None or apart < best[0]):
+                best = (apart, shot_id)
+        return best[1] if best else None
 
     async def find_shot(self, clock: float) -> str | None:
         """Return the ID of the account's shot that started at ``clock``."""

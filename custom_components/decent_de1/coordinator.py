@@ -32,6 +32,7 @@ from .backend import (
 )
 from .const import (
     ACTIVE_INTERVAL,
+    APP_DECAID,
     APP_SWITCH_CHECK_INTERVAL,
     BUSY_STATES,
     CONF_IDLE_INTERVAL,
@@ -103,6 +104,11 @@ SETTINGS_SEED = {
     "roast_date": "roast_date",
     "roast_level": "roast_level",
 }
+
+
+# What can change in a shot after it's saved: the cup's final weight, a rating
+# or notes added on the tablet, and its Visualizer link once it's uploaded.
+EDITABLE_KEYS = ("dose", "drink_weight", "ratio", "enjoyment", "tds", "ey", "notes")
 
 
 @dataclass(slots=True)
@@ -428,7 +434,7 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         first_check = not self._shots_checked
         try:
             refs = await self.backend.list_shot_refs(
-                self._brews_through_time,
+                self._list_since(),
                 RECENT_SCAN_LIMIT if first_check and not self._recent_loaded else 1,
             )
         except DecentError as err:
@@ -446,6 +452,8 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
                 else self.async_link_recent(),
                 f"{DOMAIN} recent brews",
             )
+        if self._update_from_app(refs):
+            await self._async_save_store()
         newest = refs[-1]
         if self.last_shot and self.last_shot.shot_id == newest.shot_id:
             await self._count_brews(refs)
@@ -471,6 +479,38 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         else:
             # New shot: wait for the tablet's upload, then fire an event.
             self._schedule_link(summary, VISUALIZER_LINK_DELAYS, notify=True)
+
+    def _list_since(self) -> datetime | None:
+        """List shots after this time: the uncounted ones, and with Decaid also
+        the recent brews (its list says what changed in them)."""
+        since = self._brews_through_time
+        if since is None or self.backend.app != APP_DECAID or not self.recent_brews:
+            return since
+        oldest = parse_time(self.recent_brews[-1].get("time"))
+        return min(since, oldest - timedelta(seconds=1)) if oldest else since
+
+    def _update_from_app(self, refs: list[ShotRef]) -> bool:
+        """Take over changes the app made to shots we have; True if a row changed.
+
+        Only Decaid's list has the values. Values it lacks are kept (a link
+        may come from the Visualizer account).
+        """
+        rows = {row.get("shot_id"): row for row in self.recent_brews}
+        changed = False
+        for ref in refs:
+            if (new := ref.summary) is None:
+                continue
+            values = {key: getattr(new, key) for key in (*EDITABLE_KEYS, "visualizer_url")}
+            values = {key: value for key, value in values.items() if value is not None}
+            if self.last_shot and self.last_shot.shot_id == ref.shot_id:
+                for key, value in values.items():
+                    setattr(self.last_shot, key, value)
+            if (row := rows.get(ref.shot_id)) is not None:
+                for key, value in values.items():
+                    if key in row and row[key] != value:
+                        row[key] = value
+                        changed = True
+        return changed
 
     async def _fetch_summary(self, ref: ShotRef) -> ShotSummary:
         """A shot's full summary (with duration and peaks)."""
@@ -662,22 +702,35 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
     ) -> None:
         if self.last_shot is not summary or summary.time is None:
             return
-        client = loaded_visualizer(self.hass)
-        if client is None:
-            return
-        try:
-            shot_id = await client.find_shot(summary.time.timestamp())
-        except VisualizerAuthError:
-            # Signing in again reloads the account, which links this shot then.
-            async_visualizer_auth_failed(self.hass, client)
-            return
-        except VisualizerError as err:
-            LOGGER.debug("Visualizer lookup for %s failed: %s", summary.shot_id, err)
+        decaid = self.backend.app == APP_DECAID
+        if decaid:
+            # Decaid's plugin saves the link with the shot when it uploads it.
+            try:
+                refs = await self.backend.list_shot_refs(summary.time, 1)
+            except DecentError as err:
+                LOGGER.debug("Could not check %s for a link: %s", summary.shot_id, err)
+            else:
+                if self._update_from_app(refs):
+                    await self._async_save_store()
+        if summary.visualizer_url is None:
+            client = loaded_visualizer(self.hass)
+            if client is None and not decaid:
+                return
             shot_id = None
-        if shot_id is None:
-            self._schedule_link(summary, remaining, notify=notify)
-            return
-        summary.visualizer_url = client.shot_url(shot_id)
+            if client is not None:
+                try:
+                    shot_id = await client.find_shot(summary.time.timestamp())
+                except VisualizerAuthError:
+                    # Signing in again reloads the account, which links this shot then.
+                    async_visualizer_auth_failed(self.hass, client)
+                    return
+                except VisualizerError as err:
+                    LOGGER.debug("Visualizer lookup for %s failed: %s", summary.shot_id, err)
+            if client is None or shot_id is None:
+                self._schedule_link(summary, remaining, notify=notify)
+                self.async_update_listeners()
+                return
+            summary.visualizer_url = client.shot_url(shot_id)
         for row in self.recent_brews:
             if row.get("shot_id") == summary.shot_id:
                 row["visualizer_url"] = summary.visualizer_url

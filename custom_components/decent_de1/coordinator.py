@@ -25,6 +25,7 @@ from .backend import (
     PUSH_SCALE,
     PUSH_SHOT,
     Backend,
+    DecentBusyError,
     ShotRef,
     async_other_app_answers,
     de1app_shot_time,
@@ -32,6 +33,7 @@ from .backend import (
 from .const import (
     ACTIVE_INTERVAL,
     APP_SWITCH_CHECK_INTERVAL,
+    BUSY_STATES,
     CONF_IDLE_INTERVAL,
     CONF_LIVE_INTERVAL,
     CONF_SLEEP_INTERVAL,
@@ -749,8 +751,19 @@ class DecentCoordinator(DataUpdateCoordinator[DecentData]):
         await self.async_request_refresh()
 
     async def async_set_active(self, active: bool) -> None:
-        """Wake the machine or put it to sleep."""
-        await self.backend.set_active(active)
+        """Wake the machine or put it to sleep, without cutting short what it's doing.
+
+        Waking asks the machine for idle, which would stop a shot, so nothing
+        is sent when it's awake already. Sleep is refused while it's busy. The
+        state is read now: ours may be seconds old.
+        """
+        state = await self.backend.read_state()
+        if not active and state in BUSY_STATES:
+            raise DecentBusyError(state)
+        # Still idle just after it was asked to sleep: it has to be woken.
+        falling_asleep = self.power_target is False
+        if not (active and (state in BUSY_STATES or (state in IDLE_STATES and not falling_asleep))):
+            await self.backend.set_active(active)
         # The machine takes a few seconds to change state. Show the requested
         # state now, rather than the old one from the next poll.
         self._power_target = active

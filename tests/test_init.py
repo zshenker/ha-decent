@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from freezegun.api import FrozenDateTimeFactory
+import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -15,6 +16,7 @@ from custom_components.decent_de1.const import DOMAIN
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .conftest import ESPRESSO_DETAILS, IDLE_DETAILS, FakeTablet, load_shot
@@ -310,3 +312,15 @@ async def test_removes_decaid_entities(
     assert registry.async_get("button.decent_de1_tare_scale") is None
     assert registry.async_get("switch.decent_de1_wake_schedule_abc_enabled") is None
     assert registry.async_get("switch.decent_de1_power") is not None
+
+
+async def test_power_leaves_shot_alone(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, tablet: FakeTablet
+) -> None:
+    """With the DE1 app too, neither on nor off cuts a shot short."""
+    tablet.details = {**tablet.details, "state": "Espresso", "substate": "pouring"}
+    entity = {"entity_id": "switch.decent_de1_power"}
+    await hass.services.async_call("switch", "turn_on", entity, blocking=True)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("switch", "turn_off", entity, blocking=True)
+    assert not [c for c in tablet.calls if c[0] == "set_active"]

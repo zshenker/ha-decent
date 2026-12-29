@@ -64,6 +64,10 @@ class DecentUnsupportedError(DecentError):
     """The app on the tablet can't do this."""
 
 
+class DecentBusyError(DecentError):
+    """The machine is doing something that the command would cut short."""
+
+
 @dataclass(slots=True)
 class ShotRef:
     """A shot in the app's history: its ID and start time (UTC)."""
@@ -177,6 +181,10 @@ class Backend(ABC):
     @abstractmethod
     async def get_details(self) -> dict[str, Any]:
         """Return the machine's state and values, with the DE1 app's key names."""
+
+    @abstractmethod
+    async def read_state(self) -> str:
+        """Read the machine's state now (a DE1 app state name)."""
 
     @abstractmethod
     async def set_active(self, active: bool) -> None:
@@ -320,6 +328,10 @@ class De1AppBackend(Backend):
     async def get_details(self) -> dict[str, Any]:
         """GET /api/status/details."""
         return await self.client.get_details()
+
+    async def read_state(self) -> str:
+        """GET /api/status/details."""
+        return str((await self.client.get_details()).get("state") or "")
 
     async def set_active(self, active: bool) -> None:
         """Wake the machine, or put it to sleep."""
@@ -718,6 +730,11 @@ class DecaidBackend(Backend):
         section, name = WORKFLOW_SETTINGS[key]
         await self.client.update_workflow({section: {name: value}})
         self._extras[key] = value
+
+    async def read_state(self) -> str:
+        """GET /api/v1/machine/state."""
+        raw = str((await self.client.get_state())["state"].get("state") or "")
+        return DECAID_STATE_MAP.get(raw, raw)
 
     async def set_active(self, active: bool) -> None:
         """PUT /api/v1/machine/state/idle (wake) or /sleeping."""

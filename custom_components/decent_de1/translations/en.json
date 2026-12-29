@@ -383,6 +383,9 @@
     },
     "not_supported": {
       "message": "{action} isn't available while the tablet runs {app}."
+    },
+    "machine_busy": {
+      "message": "The machine is busy (a shot, steam, water, cleaning or similar), so it wasn't put to sleep. Stop it first, or wait until it's done."
     }
   },
   "services": {

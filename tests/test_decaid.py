@@ -1023,3 +1023,58 @@ async def test_steam_settings_limits_and_off(
     decaid.workflow["steamSettings"]["targetTemperature"] = 0
     await _tick(hass, freezer, 61)
     assert _state(hass, entity_id) == "0"
+
+
+async def _power(hass: HomeAssistant, on: bool) -> None:
+    await hass.services.async_call(
+        "switch",
+        "turn_on" if on else "turn_off",
+        {"entity_id": "switch.decent_de1_power"},
+        blocking=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "state", ["espresso", "steam", "hotWater", "flush", "cleaning", "fwUpgrade", "pistonPurge"]
+)
+async def test_power_leaves_busy_machine_alone(
+    hass: HomeAssistant, setup_decaid: MockConfigEntry, decaid: FakeDecaid, state: str
+) -> None:
+    """Neither on nor off cuts short what the machine is doing."""
+    # Home Assistant still has the state from setup (asleep).
+    decaid.state["state"] = {"state": state, "substate": "pouring"}
+    await _power(hass, True)
+    with pytest.raises(HomeAssistantError) as err:
+        await _power(hass, False)
+    assert err.value.translation_key == "machine_busy"
+    assert not [c for c in decaid.calls if c[0] == "set_state"]
+
+
+@pytest.mark.parametrize("state", ["idle", "heating", "schedIdle"])
+async def test_power_when_idle(
+    hass: HomeAssistant, setup_decaid: MockConfigEntry, decaid: FakeDecaid, state: str
+) -> None:
+    """On sends nothing to an awake machine; off puts it to sleep."""
+    decaid.state["state"] = {"state": state, "substate": "idle"}
+    await _power(hass, True)
+    assert not [c for c in decaid.calls if c[0] == "set_state"]
+    await _power(hass, False)
+    assert [c for c in decaid.calls if c[0] == "set_state"] == [("set_state", "sleeping")]
+
+
+async def test_power_on_right_after_off(
+    hass: HomeAssistant, setup_decaid: MockConfigEntry, decaid: FakeDecaid
+) -> None:
+    """On is sent while the machine is still falling asleep (and reports idle)."""
+    decaid.state["state"] = {"state": "idle", "substate": "idle"}
+
+    async def slow_set_state(state: str) -> None:
+        decaid.calls.append(("set_state", state))  # the state changes later
+
+    with patch.object(decaid, "set_state", slow_set_state):
+        await _power(hass, False)
+        await _power(hass, True)
+    assert [c for c in decaid.calls if c[0] == "set_state"] == [
+        ("set_state", "sleeping"),
+        ("set_state", "idle"),
+    ]

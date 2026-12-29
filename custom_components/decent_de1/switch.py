@@ -10,6 +10,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import DecentError
+from .backend import DecentBusyError
 from .const import APP_DECAID, DOMAIN
 from .coordinator import DecentConfigEntry, DecentCoordinator
 from .entity import DecentEntity, DecentScheduleEntity, async_add_schedule_entities, run_command
@@ -47,6 +48,10 @@ class DecentPowerSwitch(DecentEntity, SwitchEntity):
     async def _set(self, active: bool) -> None:
         try:
             await self.coordinator.async_set_active(active)
+        except DecentBusyError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="machine_busy"
+            ) from err
         except DecentError as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

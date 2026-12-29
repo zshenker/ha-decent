@@ -111,6 +111,7 @@ DECAID_STATE_MAP: Final[dict[str, str]] = {
     "booting": "Init",
     "busy": "Busy",
     "idle": "Idle",
+    "schedIdle": "SchedIdle",
     "sleeping": "Sleep",
     "heating": "Idle",
     "preheating": "Idle",
@@ -159,6 +160,26 @@ WATER_MM_TO_ML: Final = (
 
 SLEEP_STATES: Final = frozenset({"Sleep", "GoingToSleep"})
 IDLE_STATES: Final = frozenset({"Idle", "SchedIdle"})
+# States that waking (asking for idle) or sleeping would cut short.
+BUSY_STATES: Final = frozenset(
+    {
+        "Espresso",
+        "Steam",
+        "HotWater",
+        "HotWaterRinse",
+        "SteamRinse",
+        "SkipToNext",
+        "Clean",
+        "Descale",
+        "ShortCal",
+        "LongCal",
+        "SelfTest",
+        "AirPurge",
+        "FWUpgrade",
+        "InBootLoader",
+        "pistonPurge",  # Decaid only, without a DE1 app name
+    }
+)
 # States after which a new shot file may appear.
 SHOT_STATES: Final = frozenset({"Espresso"})
 

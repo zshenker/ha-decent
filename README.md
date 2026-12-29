@@ -51,7 +51,7 @@ These DE1 app extensions are optional (Decaid has these features built in):
 
 | Entity | Notes |
 | --- | --- |
-| **Power** switch | On wakes the machine. Off puts it to sleep. |
+| **Power** switch | On wakes the machine (and does nothing if it's awake, so it never stops a shot). Off puts it to sleep; that's refused while a shot, steam, water or cleaning is running. |
 | **State**, **Substate** | Sleep, idle, espresso, steam, hot water, flush, descaling, and so on. |
 | **Group head**, **mix** and **steam heater temperature** | Only reported while the machine is awake and idle (with Decaid, also while heating), otherwise unknown. |
 | **Water level** | In mL. Decaid reports the tank height in mm, which is converted with the DE1 app's table. The last value is kept while the machine sleeps. |
